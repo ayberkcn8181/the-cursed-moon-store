@@ -131,16 +131,17 @@ impl UpdatesPage {
                     tcms_core::PackageAction::Update,
                     None,
                     move |confirmed| {
-                        if !confirmed {
+                        let Some(crate::store::ReviewedAction::Batch(plan)) = confirmed else {
                             btn.set_sensitive(true);
                             return;
-                        }
+                        };
                         btn.set_sensitive(false);
                         bridge_ua.toast_msg(&t("updates.updating_all"));
                         bridge_ua.package_started(&t("updates.updating_all"));
                         let bridge2 = bridge_ua.clone();
                         let btn = btn.clone();
                         bridge_ua.store.update_all_async(
+                            plan,
                             {
                                 let bridge = bridge_ua.clone();
                                 move |text| bridge.append_progress(text)

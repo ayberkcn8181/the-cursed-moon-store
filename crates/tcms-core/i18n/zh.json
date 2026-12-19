@@ -280,6 +280,8 @@
   "catalog.all_sources": "All sources",
   "catalog.previous": "Previous",
   "catalog.next": "Next",
+  "preview.skipped": "Some sources were skipped. Only sources previewed below will be updated.",
+  "preview.aur_blocked": "AUR: skipped because the system update could not be previewed.",
   "preview.title": "Review changes",
   "preview.loading": "Resolving dependencies…",
   "preview.failed": "Preview failed. No changes were made.",

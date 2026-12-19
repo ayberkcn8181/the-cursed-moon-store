@@ -4,15 +4,18 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use tcms_aur::AurBackend;
-use tcms_core::transactions::{
-    update_backends, PackageListing, UpdateReport, PACKAGE_TRANSACTIONS,
-};
+use tcms_core::transactions::{PackageListing, UpdatePlan, UpdateReport, PACKAGE_TRANSACTIONS};
 use tcms_core::{
     fetch_flathub_collection, packages_match, search_text_for, AppConfig, Backend, FeaturedSection,
     InstallState, Package, PackageAction, PackageId, PackageKind, PackageSource, SearchQuery,
 };
 use tcms_flatpak::FlatpakBackend;
 use tcms_pacman::PacmanBackend;
+
+pub enum ReviewedAction {
+    Single,
+    Batch(UpdatePlan),
+}
 
 #[derive(Clone, Copy)]
 pub enum ListKind {
@@ -757,7 +760,7 @@ impl StoreService {
         &self,
         action: PackageAction,
         id: Option<PackageId>,
-        done: impl FnOnce(tcms_core::Result<tcms_core::TransactionPreview>) + 'static,
+        done: impl FnOnce(tcms_core::Result<(tcms_core::TransactionPreview, ReviewedAction)>) + 'static,
     ) {
         let store = self.clone();
         let (tx, rx) = mpsc::channel();
@@ -770,16 +773,19 @@ impl StoreService {
                         PackageSource::Flatpak => &flatpak,
                         PackageSource::Aur => &aur,
                     };
-                    b.preview(action, Some(&id)).await
+                    b.preview(action, Some(&id))
+                        .await
+                        .map(|p| (p, ReviewedAction::Single))
                 } else {
                     let [user, system] = flatpak.installations();
-                    let mut p = tcms_core::TransactionPreview::default();
-                    for b in [&pacman as &dyn Backend, &user, &system, &aur] {
-                        if b.enabled() {
-                            p.extend(b.preview(PackageAction::Update, None).await?);
-                        }
-                    }
-                    Ok(p)
+                    let (preview, plan) = UpdatePlan::prepare(vec![
+                        Arc::new(pacman),
+                        Arc::new(user),
+                        Arc::new(system),
+                        Arc::new(aur),
+                    ])
+                    .await;
+                    Ok((preview, ReviewedAction::Batch(plan)))
                 }
             });
             let _ = tx.send(result);
@@ -887,8 +893,12 @@ impl StoreService {
         );
     }
 
-    pub fn update_all_async<F>(&self, on_progress: impl Fn(String) + 'static, on_done: F)
-    where
+    pub fn update_all_async<F>(
+        &self,
+        plan: UpdatePlan,
+        on_progress: impl Fn(String) + 'static,
+        on_done: F,
+    ) where
         F: FnOnce(UpdateReport) + 'static,
     {
         let store = self.clone();
@@ -908,14 +918,12 @@ impl StoreService {
             let _transaction = PACKAGE_TRANSACTIONS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let (pacman, flatpak, aur) = store.backends();
-            let [user, system] = flatpak.installations();
             let report = store
                 .runtime
                 .block_on(tcms_core::process::with_progress_log(
                     progress,
                     running.log.clone(),
-                    update_backends(&[&pacman, &user, &system, &aur]),
+                    plan.execute(),
                 ));
             store.installed_cache.invalidate();
             store.updates_cache.invalidate();
@@ -1554,7 +1562,7 @@ impl UiBridge {
         let bridge = self.clone();
         let pkg = pkg.clone();
         self.confirm_preview(action, Some(pkg.id.clone()), move |yes| {
-            if yes {
+            if let Some(ReviewedAction::Single) = yes {
                 bridge.execute_action(action, &pkg, done);
             } else {
                 done();
@@ -1565,7 +1573,7 @@ impl UiBridge {
         &self,
         action: PackageAction,
         id: Option<PackageId>,
-        done: impl FnOnce(bool) + 'static,
+        done: impl FnOnce(Option<ReviewedAction>) + 'static,
     ) {
         use libadwaita::prelude::*;
         use tcms_core::t;
@@ -1595,11 +1603,17 @@ impl UiBridge {
         );
         let done = Rc::new(std::cell::RefCell::new(Some(done)));
         let closed = Rc::new(std::cell::Cell::new(false));
+        let reviewed = Rc::new(std::cell::RefCell::new(None));
+        let accepted = reviewed.clone();
         let close = closed.clone();
         dialog.connect_response(None, move |_, r| {
             close.set(true);
             if let Some(done) = done.borrow_mut().take() {
-                done(r == "continue");
+                done(if r == "continue" {
+                    accepted.borrow_mut().take()
+                } else {
+                    None
+                });
             }
         });
         dialog.present(Some(&self.window));
@@ -1613,7 +1627,7 @@ impl UiBridge {
                     t("preview.failed"),
                     tcms_core::diagnostics::explanation(&e.to_string())
                 )),
-                Ok(p) => {
+                Ok((p, action)) => {
                     let size = p
                         .download_bytes()
                         .map(|v| format!("{:.2} MiB", v as f64 / 1048576.0))
@@ -1622,15 +1636,23 @@ impl UiBridge {
                         .disk_delta()
                         .map(|v| format!("{:+.2} MiB", v as f64 / 1048576.0))
                         .unwrap_or_else(|| t("preview.unknown"));
-                    dialog.set_body(&format!(
+                    let mut summary = format!(
                         "{}: {}\n{}: {size}\n{}: {disk}\n\n{}",
                         t("preview.packages"),
                         p.entries.len(),
                         t("preview.download"),
                         t("preview.disk"),
                         t("preview.estimate")
-                    ));
+                    );
                     let mut lines = Vec::new();
+                    if let ReviewedAction::Batch(plan) = &action {
+                        if !plan.skipped.is_empty() {
+                            summary = format!("{}\n\n{summary}", t("preview.skipped"));
+                            lines.extend(plan.skipped.iter().cloned());
+                        }
+                    }
+                    dialog.set_body(&summary);
+                    *reviewed.borrow_mut() = Some(action);
                     for e in &p.entries {
                         let action = t(match e.action {
                             PackageAction::Install => "action.install",

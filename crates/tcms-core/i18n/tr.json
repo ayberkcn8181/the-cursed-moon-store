@@ -280,6 +280,8 @@
   "catalog.all_sources": "Tüm kaynaklar",
   "catalog.previous": "Önceki",
   "catalog.next": "Sonraki",
+  "preview.skipped": "Bazı kaynaklar atlandı. Yalnızca aşağıda önizlenen kaynaklar güncellenecek.",
+  "preview.aur_blocked": "AUR: Sistem güncellemesi önizlenemediği için atlandı.",
   "preview.title": "Değişiklikleri incele",
   "preview.loading": "Bağımlılıklar çözümleniyor…",
   "preview.failed": "Önizleme başarısız. Hiçbir değişiklik yapılmadı.",
