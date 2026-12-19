@@ -5,15 +5,13 @@ pub fn page(
     source: Option<PackageSource>,
     requested: usize,
 ) -> (Vec<Package>, usize, usize) {
-    let all: Vec<_> = packages
+    let all = packages
         .iter()
-        .filter(|p| source.is_none_or(|s| p.id.source == s))
-        .collect();
-    let total = all.len();
+        .filter(|p| source.is_none_or(|s| p.id.source == s));
+    let total = all.clone().count();
     let page = requested.min(total.saturating_sub(1) / PAGE_SIZE);
     (
-        all.into_iter()
-            .skip(page * PAGE_SIZE)
+        all.skip(page * PAGE_SIZE)
             .take(PAGE_SIZE)
             .cloned()
             .collect(),

@@ -19,17 +19,17 @@ iki biçimin de doğrulama ve SHA-256 kontrollerinden geçmesi gerekir.
 
    ```bash
    git switch main && git pull --ff-only origin main &&
-   git tag -a v0.1.4 -m 'The Cursed Moon Store 0.1.4' &&
-   git push origin v0.1.4
+   git tag -a v0.1.5 -m 'The Cursed Moon Store 0.1.5' &&
+   git push origin v0.1.5
    ```
 
 `v*` etiketleri de yayın iş akışını başlatır. Etiket ile Cargo/AppStream
 sürümleri uyuşmazsa yayın durur. Mevcut etiket başka commit'e işaret ediyorsa
 üzerine yazılmaz. Release şu dosyaları içerir:
 
-- `the-cursed-moon-store-0.1.4-1-x86_64.pkg.tar.zst`: kurulabilir uygulama.
-- `the-cursed-moon-store-0.1.4-x86_64.AppImage`: kurmadan çalıştırılabilir uygulama.
-- `the-cursed-moon-store-0.1.4.tar.gz`: aynı commit'in kaynak kodu.
+- `the-cursed-moon-store-0.1.5-1-x86_64.pkg.tar.zst`: kurulabilir uygulama.
+- `the-cursed-moon-store-0.1.5-x86_64.AppImage`: kurmadan çalıştırılabilir uygulama.
+- `the-cursed-moon-store-0.1.5.tar.gz`: aynı commit'in kaynak kodu.
 - `PKGBUILD` ve `SRCINFO`: kaynak arşivini SHA-256 ile doğrulayan kararlı paket tarifi.
 - `the-cursed-moon-store-git-aur.tar.gz`: geliştirme sürümünün AUR gönderim dosyaları.
 - `SHA256SUMS` ve `SOURCE_COMMIT`: dosya bütünlüğü ve kullanılan kaynak commit'i.
@@ -44,7 +44,7 @@ yeni değişiklikler için yeni sürüm etiketi kullanın.
 ```bash
 # İndirdiğiniz paket ile SHA256SUMS aynı dizinde olmalı.
 sha256sum --check --ignore-missing SHA256SUMS &&
-sudo pacman -U ./the-cursed-moon-store-0.1.4-1-x86_64.pkg.tar.zst
+sudo pacman -U ./the-cursed-moon-store-0.1.5-1-x86_64.pkg.tar.zst
 the-cursed-moon-store --version
 ```
 
