@@ -15,7 +15,7 @@ use tcms_compatibility::{
 use tcms_core::i18n::{t, t_args};
 
 use crate::store::UiBridge;
-use crate::widgets::page_shell;
+use crate::widgets::{page_shell, text_row};
 
 pub struct CompatibilityPage {
     pub root: GtkBox,
@@ -125,10 +125,7 @@ fn render_snapshot(content: &GtkBox, bridge: &UiBridge, snapshot: CompatibilityS
         content.append(&games_group(bridge, &snapshot, installation, content));
     }
     for warning in snapshot.warnings {
-        let row = libadwaita::ActionRow::builder()
-            .title(t("compat.warning"))
-            .subtitle(warning)
-            .build();
+        let row = text_row(&t("compat.warning"), &warning);
         row.add_prefix(&gtk4::Image::from_icon_name("dialog-warning-symbolic"));
         let group = libadwaita::PreferencesGroup::new();
         group.add(&row);
@@ -156,10 +153,7 @@ fn launcher_group(snapshot: &CompatibilitySnapshot) -> libadwaita::PreferencesGr
                 "emblem-ok-symbolic",
             )
         };
-        let row = libadwaita::ActionRow::builder()
-            .title(launcher.to_string())
-            .subtitle(subtitle)
-            .build();
+        let row = text_row(&launcher.to_string(), &subtitle);
         row.add_prefix(&gtk4::Image::from_icon_name(icon));
         group.add(&row);
     }
@@ -318,10 +312,10 @@ fn tool_row(
     tool: &CompatibilityTool,
     content: &GtkBox,
 ) -> libadwaita::ActionRow {
-    let row = libadwaita::ActionRow::builder()
-        .title(&tool.name)
-        .subtitle(format!("{} · {}", tool.kind, display_path(&tool.path)))
-        .build();
+    let row = text_row(
+        &tool.name,
+        &format!("{} · {}", tool.kind, display_path(&tool.path)),
+    );
     let remove = gtk4::Button::builder()
         .icon_name("user-trash-symbolic")
         .tooltip_text(t("action.remove"))
@@ -440,7 +434,7 @@ fn game_row(
     content: &GtkBox,
 ) -> libadwaita::ComboRow {
     let row = libadwaita::ComboRow::builder()
-        .title(&game.name)
+        .title(glib::markup_escape_text(&game.name))
         .subtitle(t_args("compat.game_id", &[("id", &game.id)]))
         .build();
     let mut choices: Vec<Option<CompatibilityTool>> = vec![None];
@@ -528,13 +522,17 @@ fn dxvk_row(
     let active =
         game.dxvk_enabled.unwrap_or(false) || game.prefix.as_deref().is_some_and(dxvk::is_managed);
     let row = libadwaita::SwitchRow::builder()
-        .title(t_args("compat.dxvk_for", &[("name", &game.name)]))
-        .subtitle(
-            game.prefix
+        .title(glib::markup_escape_text(&t_args(
+            "compat.dxvk_for",
+            &[("name", &game.name)],
+        )))
+        .subtitle(glib::markup_escape_text(
+            &game
+                .prefix
                 .as_deref()
                 .map(display_path)
                 .unwrap_or_else(|| t("compat.prefix_missing")),
-        )
+        ))
         .active(active)
         .build();
     row.set_sensitive(game.writable && game.prefix.as_deref().is_some_and(Path::exists));

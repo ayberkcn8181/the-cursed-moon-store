@@ -122,7 +122,7 @@ fn general_page(store: &StoreService, config: &AppConfig) -> ScrolledWindow {
     list.append(&lang_group);
 
     let visibility = libadwaita::PreferencesGroup::builder()
-        .title(t("settings.visibility_group"))
+        .title(glib::markup_escape_text(&t("settings.visibility_group")))
         .description(t("settings.visibility_group_desc"))
         .build();
     let codecs = switch_row(

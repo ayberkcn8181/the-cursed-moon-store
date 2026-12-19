@@ -59,6 +59,14 @@ pub fn package_list(packages: &[Package], bridge: &UiBridge) -> ScrolledWindow {
     scroll
 }
 
+/// ActionRow labels parse markup; package metadata is always literal text.
+pub(crate) fn text_row(title: &str, subtitle: &str) -> libadwaita::ActionRow {
+    libadwaita::ActionRow::builder()
+        .title(glib::markup_escape_text(title))
+        .subtitle(glib::markup_escape_text(subtitle))
+        .build()
+}
+
 fn package_row(pkg: &Package, bridge: &UiBridge) -> ListBoxRow {
     let version_bit = match (&pkg.available_version, pkg.state) {
         (Some(avail), InstallState::Updatable) => format!("{} → {avail}", pkg.version),
@@ -79,12 +87,8 @@ fn package_row(pkg: &Package, bridge: &UiBridge) -> ListBoxRow {
     } else {
         pkg.summary.clone()
     };
-    let row = libadwaita::ActionRow::builder()
-        .use_markup(false)
-        .title(&pkg.name)
-        .subtitle(format!("{summary}\n{source} · {version_bit}"))
-        .activatable(true)
-        .build();
+    let row = text_row(&pkg.name, &format!("{summary}\n{source} · {version_bit}"));
+    row.set_activatable(true);
 
     let icon = load_package_icon(pkg, bridge, 42);
     row.add_prefix(&icon);
@@ -690,6 +694,14 @@ mod tests {
                 package
             })
             .collect();
+        let mut sample = packages[0].clone();
+        sample.name = "Foo & Bar".into();
+        sample.summary = "Speed & safety <beta>".into();
+        let row = package_row(&sample, &bridge);
+        let labels = descendants::<gtk4::Label>(row.upcast_ref());
+        assert!(labels.iter().any(|l| l.text() == "Foo & Bar"));
+        assert!(labels.iter().any(|l| l.text().starts_with(&sample.summary)));
+
         let (content, base_model) =
             installed_package_list(&packages, &bridge, Default::default(), Default::default());
         let search = content

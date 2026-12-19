@@ -54,4 +54,4 @@ set -e
 cat app.log
 # A running window reaches timeout. A loader error, crash or premature exit fails.
 test "$status" -eq 124
-if grep -Ei 'symbol lookup error|error while loading shared libraries|Gtk-ERROR|GLib-GIO-ERROR' app.log; then exit 1; fi
+if grep -Ei 'symbol lookup error|error while loading shared libraries|Gtk-ERROR|GLib-GIO-ERROR|error parsing markup' app.log; then exit 1; fi
