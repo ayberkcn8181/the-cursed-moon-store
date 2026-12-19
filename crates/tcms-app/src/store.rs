@@ -4,15 +4,18 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use tcms_aur::AurBackend;
-use tcms_core::transactions::{
-    update_backends, PackageListing, UpdateReport, PACKAGE_TRANSACTIONS,
-};
+use tcms_core::transactions::{PackageListing, UpdatePlan, UpdateReport, PACKAGE_TRANSACTIONS};
 use tcms_core::{
     fetch_flathub_collection, packages_match, search_text_for, AppConfig, Backend, FeaturedSection,
     InstallState, Package, PackageAction, PackageId, PackageKind, PackageSource, SearchQuery,
 };
 use tcms_flatpak::FlatpakBackend;
 use tcms_pacman::PacmanBackend;
+
+pub enum ReviewedAction {
+    Single,
+    Batch(UpdatePlan),
+}
 
 #[derive(Clone, Copy)]
 pub enum ListKind {
@@ -26,6 +29,7 @@ pub struct StoreService {
     startup_error: Arc<std::sync::Mutex<Option<String>>>,
     download_active: Arc<std::sync::atomic::AtomicBool>,
     downloaded: Arc<std::sync::Mutex<Option<String>>>,
+    pub host: tcms_core::backend::HostSources,
     inner: Arc<std::sync::Mutex<StoreInner>>,
     search_cancel: Arc<std::sync::Mutex<tcms_core::cancel::Cancellation>>,
     updates_cache: Arc<tcms_core::cache::SnapshotCache<PackageListing>>,
@@ -176,18 +180,19 @@ impl StoreService {
     }
 
     pub(crate) fn from_config(config: AppConfig) -> Self {
+        let host = tcms_core::backend::HostSources::detect();
         let pacman = PacmanBackend::new(
-            config.enable_pacman,
+            host.pacman && config.enable_pacman,
             config.advanced.pacman_conf.clone(),
             config.advanced.pacman_extra_args.clone(),
         );
         let flatpak = FlatpakBackend::new(
-            config.enable_flatpak,
+            host.flatpak && config.enable_flatpak,
             config.advanced.flatpak_installation.clone(),
             &config.advanced.flatpak_remotes,
         );
         let aur = AurBackend::new(
-            config.enable_aur,
+            host.pacman && config.enable_aur,
             config.advanced.aur_rpc_url.clone(),
             config.advanced.aur_helper.clone(),
             config.advanced.aur_extra_args.clone(),
@@ -198,6 +203,7 @@ impl StoreService {
             .build()
             .expect("tokio runtime");
         Self {
+            host,
             history: tcms_core::history::TransactionQueue::application(),
             startup_error: Arc::new(std::sync::Mutex::new(None)),
             download_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -227,7 +233,7 @@ impl StoreService {
         let store = self.clone();
         let (tx, rx) = mpsc::channel();
         if !spawn_named("tcms-diagnostics", move || {
-            let config = store.config();
+            let config = store.active_config();
             let mut report = store.runtime.block_on(tcms_core::diagnostics::collect(
                 env!("CARGO_PKG_VERSION"),
                 &config,
@@ -273,6 +279,17 @@ impl StoreService {
         self.with_inner(|inner| inner.config.clone())
     }
 
+    /// The user's preferences survive temporarily missing host tools.
+    pub fn active_config(&self) -> AppConfig {
+        self.with_inner(|inner| {
+            let mut config = inner.config.clone();
+            config.enable_pacman = inner.pacman.enabled();
+            config.enable_flatpak = inner.flatpak.enabled();
+            config.enable_aur = inner.aur.enabled();
+            config
+        })
+    }
+
     pub fn startup_error(&self) -> Option<String> {
         self.startup_error
             .lock()
@@ -303,21 +320,25 @@ impl StoreService {
         self.with_inner_mut(|inner| {
             config.save()?;
             *self.startup_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            inner.pacman.set_enabled(config.enable_pacman);
+            inner
+                .pacman
+                .set_enabled(self.host.pacman && config.enable_pacman);
             inner
                 .pacman
                 .set_pacman_conf(config.advanced.pacman_conf.clone());
             inner
                 .pacman
                 .set_extra_args(config.advanced.pacman_extra_args.clone());
-            inner.flatpak.set_enabled(config.enable_flatpak);
+            inner
+                .flatpak
+                .set_enabled(self.host.flatpak && config.enable_flatpak);
             inner
                 .flatpak
                 .set_installation(config.advanced.flatpak_installation.clone());
             inner
                 .flatpak
                 .set_remotes_from_text(&config.advanced.flatpak_remotes);
-            inner.aur.set_enabled(config.enable_aur);
+            inner.aur.set_enabled(self.host.pacman && config.enable_aur);
             inner.aur.set_rpc_url(config.advanced.aur_rpc_url.clone());
             inner.aur.set_helper(config.advanced.aur_helper.clone());
             inner
@@ -575,7 +596,7 @@ impl StoreService {
 
     /// Featured home sections — apps only (never codecs/drivers/system).
     pub fn featured(&self) -> Vec<FeaturedSection> {
-        let config = self.config();
+        let config = self.active_config();
         let mut sections = self.runtime.block_on(async {
             let mut sections = Vec::new();
             if config.enable_flatpak {
@@ -613,7 +634,9 @@ impl StoreService {
         });
 
         // When Flatpak is off or Flathub is unreachable, spotlight local installed apps.
-        if sections.is_empty() && config.enable_pacman {
+        if sections.is_empty()
+            && (config.enable_pacman || config.enable_flatpak || config.enable_aur)
+        {
             let mut installed = self.installed().packages;
             installed.retain(|p| p.kind() == PackageKind::App);
             installed.truncate(12);
@@ -649,8 +672,18 @@ impl StoreService {
         let listing = self.collect_installed();
         let installed = listing.packages;
         let exact: std::collections::HashMap<_, _> = installed.iter().map(|p| (&p.id, p)).collect();
+        let index = tcms_core::matching::AppIndex::new(&installed);
         for pkg in packages.iter_mut() {
-            if let Some(exact) = exact.get(&pkg.id) {
+            // AUR packages are stored by pacman. Even before AUR responds,
+            // their precise local identity takes priority over display aliases.
+            if let Some(exact) = exact.get(&pkg.id).or_else(|| {
+                if pkg.id.source != PackageSource::Aur {
+                    return None;
+                }
+                exact
+                    .get(&PackageId::new(PackageSource::Pacman, &pkg.id.id))
+                    .filter(|p| p.foreign_status.is_some())
+            }) {
                 pkg.desktop_id = exact.desktop_id.clone();
                 if pkg.state != InstallState::Updatable {
                     pkg.state = exact.state;
@@ -670,10 +703,7 @@ impl StoreService {
                 continue;
             }
 
-            if installed
-                .iter()
-                .any(|candidate| packages_match(pkg, candidate))
-            {
+            if index.installed_elsewhere(pkg) {
                 pkg.state = InstallState::Installed;
                 pkg.installed_elsewhere = true;
             }
@@ -730,7 +760,7 @@ impl StoreService {
         &self,
         action: PackageAction,
         id: Option<PackageId>,
-        done: impl FnOnce(tcms_core::Result<tcms_core::TransactionPreview>) + 'static,
+        done: impl FnOnce(tcms_core::Result<(tcms_core::TransactionPreview, ReviewedAction)>) + 'static,
     ) {
         let store = self.clone();
         let (tx, rx) = mpsc::channel();
@@ -743,16 +773,19 @@ impl StoreService {
                         PackageSource::Flatpak => &flatpak,
                         PackageSource::Aur => &aur,
                     };
-                    b.preview(action, Some(&id)).await
+                    b.preview(action, Some(&id))
+                        .await
+                        .map(|p| (p, ReviewedAction::Single))
                 } else {
                     let [user, system] = flatpak.installations();
-                    let mut p = tcms_core::TransactionPreview::default();
-                    for b in [&pacman as &dyn Backend, &user, &system, &aur] {
-                        if b.enabled() {
-                            p.extend(b.preview(PackageAction::Update, None).await?);
-                        }
-                    }
-                    Ok(p)
+                    let (preview, plan) = UpdatePlan::prepare(vec![
+                        Arc::new(pacman),
+                        Arc::new(user),
+                        Arc::new(system),
+                        Arc::new(aur),
+                    ])
+                    .await;
+                    Ok((preview, ReviewedAction::Batch(plan)))
                 }
             });
             let _ = tx.send(result);
@@ -860,8 +893,12 @@ impl StoreService {
         );
     }
 
-    pub fn update_all_async<F>(&self, on_progress: impl Fn(String) + 'static, on_done: F)
-    where
+    pub fn update_all_async<F>(
+        &self,
+        plan: UpdatePlan,
+        on_progress: impl Fn(String) + 'static,
+        on_done: F,
+    ) where
         F: FnOnce(UpdateReport) + 'static,
     {
         let store = self.clone();
@@ -881,14 +918,12 @@ impl StoreService {
             let _transaction = PACKAGE_TRANSACTIONS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let (pacman, flatpak, aur) = store.backends();
-            let [user, system] = flatpak.installations();
             let report = store
                 .runtime
                 .block_on(tcms_core::process::with_progress_log(
                     progress,
                     running.log.clone(),
-                    update_backends(&[&pacman, &user, &system, &aur]),
+                    plan.execute(),
                 ));
             store.installed_cache.invalidate();
             store.updates_cache.invalidate();
@@ -1187,67 +1222,68 @@ impl StoreService {
         let mut flatpak_system = flatpak;
         flatpak_system.set_installation("system");
         self.runtime.block_on(async {
-            let (mut p, fu, fs, a) = tokio::join!(
+            let (p, fu, fs) = tokio::join!(
                 async {
                     if pacman.enabled() {
-                        Some(pacman.installed().await)
+                        Some(inventory_read(pacman.installed()).await)
                     } else {
                         None
                     }
                 },
                 async {
                     if flatpak_user.enabled() {
-                        Some(flatpak_user.installed().await)
+                        Some(inventory_read(flatpak_user.installed()).await)
                     } else {
                         None
                     }
                 },
                 async {
                     if flatpak_system.enabled() {
-                        Some(flatpak_system.installed().await)
-                    } else {
-                        None
-                    }
-                },
-                async {
-                    if aur.enabled() {
-                        Some(aur.installed_listing().await)
+                        Some(inventory_read(flatpak_system.installed()).await)
                     } else {
                         None
                     }
                 },
             );
-            let mut classification_errors = Vec::new();
-            let a = a.map(|r| {
-                r.map(|l| {
-                    classification_errors = l.errors;
-                    l.packages
-                })
-            });
-            if let Some(Ok(foreign)) = &a {
-                let by_name: std::collections::HashMap<_, _> =
-                    foreign.iter().map(|p| (p.id.id.as_str(), p)).collect();
-                if let Some(Ok(packages)) = &mut p {
-                    for package in packages {
-                        if let Some(c) = by_name.get(package.id.id.as_str()) {
-                            package.id.source = c.id.source;
-                            package.foreign_status = c.foreign_status;
-                        }
-                    }
-                }
-            }
+            // pacman -Q already contains foreign packages. The network never
+            // belongs on the critical path of Installed, launch or search.
+            let a = if aur.enabled() && !matches!(&p, Some(Ok(_))) {
+                Some(inventory_read(aur.local_foreign()).await)
+            } else {
+                None
+            };
             let mut listing = collect_results([
                 ("pacman", p),
                 ("flatpak(user)", fu),
                 ("flatpak(system)", fs),
                 ("aur", a),
             ]);
-            listing.errors.extend(classification_errors);
+            if !pacman.enabled() && !flatpak_user.enabled() && !aur.enabled() {
+                listing.errors.push(tcms_core::t("catalog.no_sources"));
+            }
             let mut seen = std::collections::HashSet::new();
             listing.packages.retain(|p| seen.insert(p.id.clone()));
             listing.packages.sort_by_key(|p| p.name.to_lowercase());
             listing
         })
+    }
+
+    pub fn classify_foreign_async(
+        &self,
+        names: Vec<String>,
+        done: impl FnOnce(tcms_core::Result<std::collections::HashSet<String>>) + 'static,
+    ) {
+        self.management_read(
+            move |store| {
+                let (_, _, aur) = store.backends();
+                store.runtime.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(20), aur.classify_names(&names))
+                        .await
+                        .map_err(|_| tcms_core::Error::Message("AUR: timeout".into()))?
+                })
+            },
+            done,
+        );
     }
 
     fn collect_updates(&self) -> PackageListing {
@@ -1290,6 +1326,9 @@ impl StoreService {
                 ("flatpak(system)", s),
                 ("aur", a),
             ]);
+            if !pacman.enabled() && !user.enabled() && !aur.enabled() {
+                l.errors.push(tcms_core::t("catalog.no_sources"));
+            }
             l.packages.sort_by_key(|p| p.name.to_lowercase());
             l
         })
@@ -1297,6 +1336,15 @@ impl StoreService {
 }
 
 type BackendListing = Option<tcms_core::Result<Vec<Package>>>;
+
+/// Bound reads only. Never interrupt a package transaction or a Polkit prompt.
+async fn inventory_read(
+    operation: impl std::future::Future<Output = tcms_core::Result<Vec<Package>>>,
+) -> tcms_core::Result<Vec<Package>> {
+    tokio::time::timeout(Duration::from_secs(30), operation)
+        .await
+        .map_err(|_| tcms_core::Error::Message("Inventory query timed out".into()))?
+}
 
 fn collect_results<const N: usize>(results: [(&str, BackendListing); N]) -> PackageListing {
     let mut listing = PackageListing::default();
@@ -1455,7 +1503,13 @@ impl UiBridge {
                 let target = listing
                     .packages
                     .iter()
-                    .find(|p| p.id == wanted.id)
+                    .find(|p| {
+                        p.id == wanted.id
+                            || (wanted.id.source == PackageSource::Aur
+                                && p.id.source == PackageSource::Pacman
+                                && p.foreign_status.is_some()
+                                && p.id.id == wanted.id.id)
+                    })
                     .or_else(|| listing.packages.iter().find(|p| packages_match(&wanted, p)));
                 if let Some(target) = target {
                     bridge.launch_resolved(target);
@@ -1508,7 +1562,7 @@ impl UiBridge {
         let bridge = self.clone();
         let pkg = pkg.clone();
         self.confirm_preview(action, Some(pkg.id.clone()), move |yes| {
-            if yes {
+            if let Some(ReviewedAction::Single) = yes {
                 bridge.execute_action(action, &pkg, done);
             } else {
                 done();
@@ -1519,7 +1573,7 @@ impl UiBridge {
         &self,
         action: PackageAction,
         id: Option<PackageId>,
-        done: impl FnOnce(bool) + 'static,
+        done: impl FnOnce(Option<ReviewedAction>) + 'static,
     ) {
         use libadwaita::prelude::*;
         use tcms_core::t;
@@ -1549,11 +1603,17 @@ impl UiBridge {
         );
         let done = Rc::new(std::cell::RefCell::new(Some(done)));
         let closed = Rc::new(std::cell::Cell::new(false));
+        let reviewed = Rc::new(std::cell::RefCell::new(None));
+        let accepted = reviewed.clone();
         let close = closed.clone();
         dialog.connect_response(None, move |_, r| {
             close.set(true);
             if let Some(done) = done.borrow_mut().take() {
-                done(r == "continue");
+                done(if r == "continue" {
+                    accepted.borrow_mut().take()
+                } else {
+                    None
+                });
             }
         });
         dialog.present(Some(&self.window));
@@ -1567,7 +1627,7 @@ impl UiBridge {
                     t("preview.failed"),
                     tcms_core::diagnostics::explanation(&e.to_string())
                 )),
-                Ok(p) => {
+                Ok((p, action)) => {
                     let size = p
                         .download_bytes()
                         .map(|v| format!("{:.2} MiB", v as f64 / 1048576.0))
@@ -1576,15 +1636,23 @@ impl UiBridge {
                         .disk_delta()
                         .map(|v| format!("{:+.2} MiB", v as f64 / 1048576.0))
                         .unwrap_or_else(|| t("preview.unknown"));
-                    dialog.set_body(&format!(
+                    let mut summary = format!(
                         "{}: {}\n{}: {size}\n{}: {disk}\n\n{}",
                         t("preview.packages"),
                         p.entries.len(),
                         t("preview.download"),
                         t("preview.disk"),
                         t("preview.estimate")
-                    ));
+                    );
                     let mut lines = Vec::new();
+                    if let ReviewedAction::Batch(plan) = &action {
+                        if !plan.skipped.is_empty() {
+                            summary = format!("{}\n\n{summary}", t("preview.skipped"));
+                            lines.extend(plan.skipped.iter().cloned());
+                        }
+                    }
+                    dialog.set_body(&summary);
+                    *reviewed.borrow_mut() = Some(action);
                     for e in &p.entries {
                         let action = t(match e.action {
                             PackageAction::Install => "action.install",
@@ -1754,7 +1822,8 @@ fn launch_package(
             let scope = &pkg.id.flatpak.as_ref().unwrap().installation;
             let args = ["flatpak", "run", scope.flag(), reference.as_str()];
             let args: Vec<_> = args.iter().map(std::ffi::OsStr::new).collect();
-            let process = gio::Subprocess::newv(&args, gio::SubprocessFlags::NONE)
+            let process = crate::host_launch::subprocess_launcher()
+                .spawn(&args)
                 .map_err(|e| e.to_string())?;
             process.wait_check_async(gio::Cancellable::NONE, on_exit);
             Ok(())
@@ -1766,8 +1835,8 @@ fn launch_package(
                 .ok_or_else(|| "desktop entry unavailable".to_string())?;
             let info = gio::DesktopAppInfo::new(id)
                 .ok_or_else(|| format!("desktop entry not found: {id}"))?;
-            info.launch(&[], gio::AppLaunchContext::NONE)
-                .map_err(|e| e.to_string())
+            let context = crate::host_launch::context(gtk4::gdk::Display::default().as_ref());
+            info.launch(&[], Some(&context)).map_err(|e| e.to_string())
         }
     }
 }

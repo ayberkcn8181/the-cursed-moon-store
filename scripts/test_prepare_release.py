@@ -81,7 +81,7 @@ class ReleaseTests(unittest.TestCase):
     def test_public_asset_names_match_checksums(self):
         output = self.root / "dist"
         output.mkdir()
-        names = ["example.pkg.tar.zst", "example.tar.gz", "PKGBUILD", "SRCINFO", "SOURCE_COMMIT"]
+        names = ["example.pkg.tar.zst", "example.AppImage", "example.tar.gz", "PKGBUILD", "SRCINFO", "SOURCE_COMMIT"]
         for name in names:
             (output / name).write_text(name)
         release.write_checksums(output)

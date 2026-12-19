@@ -60,7 +60,7 @@ def write_checksums(output):
     archives = sorted(output.glob("*.tar.gz"))
     if not packages or not archives:
         raise ValueError("Missing binary package or source archive")
-    assets = packages + archives + [output / name for name in ("PKGBUILD", "SRCINFO", "SOURCE_COMMIT")]
+    assets = packages + sorted(output.glob("*.AppImage")) + archives + [output / name for name in ("PKGBUILD", "SRCINFO", "SOURCE_COMMIT")]
     lines = []
     for asset in assets:
         if not asset.is_file() or asset.name.startswith("."):

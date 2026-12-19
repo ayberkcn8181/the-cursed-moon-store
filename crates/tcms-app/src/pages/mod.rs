@@ -1,7 +1,7 @@
 mod compatibility;
 mod detail;
 mod explore;
-mod installed;
+pub(crate) mod installed;
 mod settings;
 mod updates;
 

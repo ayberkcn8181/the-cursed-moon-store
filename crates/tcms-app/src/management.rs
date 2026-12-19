@@ -139,8 +139,8 @@ pub fn present(bridge: &UiBridge) {
     ] {
         let button = gtk4::Button::with_label(&kind.title());
         button.set_sensitive(match kind {
-            CleanupKind::Flatpak(_) => bridge.store.config().enable_flatpak,
-            _ => bridge.store.config().enable_pacman,
+            CleanupKind::Flatpak(_) => bridge.store.active_config().enable_flatpak,
+            _ => bridge.store.active_config().enable_pacman,
         });
         let bridge = bridge.clone();
         button.connect_clicked(move |_| cleanup_preview(&bridge, kind.clone()));

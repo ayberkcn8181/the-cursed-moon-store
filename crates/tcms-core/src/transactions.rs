@@ -20,6 +20,57 @@ pub struct UpdateReport {
     pub errors: Vec<String>,
 }
 
+/// Keep the exact backend instances reviewed by the user, including each
+/// Flatpak installation. Neither skipped nor empty sources may run later.
+#[derive(Default)]
+pub struct UpdatePlan {
+    approved: Vec<std::sync::Arc<dyn Backend>>,
+    pub skipped: Vec<String>,
+}
+
+impl UpdatePlan {
+    pub async fn prepare(
+        sources: Vec<std::sync::Arc<dyn Backend>>,
+    ) -> (crate::TransactionPreview, Self) {
+        let mut preview = crate::TransactionPreview::default();
+        let mut plan = Self::default();
+        let mut system_failed = false;
+        for id in [BackendId::Pacman, BackendId::Flatpak, BackendId::Aur] {
+            for source in sources.iter().filter(|s| s.enabled() && s.id() == id) {
+                if id == BackendId::Aur && system_failed {
+                    plan.skipped.push(crate::t("preview.aur_blocked"));
+                    continue;
+                }
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(90),
+                    source.preview(crate::PackageAction::Update, None),
+                )
+                .await
+                .unwrap_or_else(|_| Err(crate::Error::Message("timeout".into())));
+                match result {
+                    Ok(p) if !p.entries.is_empty() => {
+                        plan.approved.push(source.clone());
+                        preview.extend(p);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        system_failed |= id == BackendId::Pacman;
+                        plan.skipped.push(format!("{}: {error}", source.label()));
+                    }
+                }
+            }
+        }
+        (preview, plan)
+    }
+
+    pub async fn execute(self) -> UpdateReport {
+        let sources: Vec<&dyn Backend> = self.approved.iter().map(|s| s.as_ref()).collect();
+        let mut report = update_backends(&sources).await;
+        report.errors.extend(self.skipped);
+        report
+    }
+}
+
 /// System packages precede AUR builds. A failed system upgrade must not be
 /// followed by AUR builds against a potentially inconsistent system.
 pub async fn update_backends(backends: &[&dyn Backend]) -> UpdateReport {
@@ -96,6 +147,26 @@ mod tests {
             self.calls.lock().unwrap().push("update".into());
             Ok(())
         }
+        async fn preview(
+            &self,
+            action: PackageAction,
+            _: Option<&PackageId>,
+        ) -> Result<crate::TransactionPreview> {
+            if self.fail {
+                return Err(Error::Message("offline".into()));
+            }
+            Ok(crate::TransactionPreview {
+                entries: vec![crate::PreviewEntry {
+                    id: PackageId::new(self.id.source(), "sample"),
+                    action,
+                    old_version: Some("1".into()),
+                    new_version: Some("2".into()),
+                    download_bytes: None,
+                    disk_delta: None,
+                }],
+                notes: Vec::new(),
+            })
+        }
         async fn update_all(&self) -> Result<()> {
             self.calls.lock().unwrap().push(self.id.as_str().into());
             if self.fail {
@@ -104,6 +175,53 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[tokio::test]
+    async fn failed_previews_cannot_run_or_block_independent_installations() {
+        let calls = Arc::new(Mutex::new(vec![]));
+        let backend = |id, fail| {
+            Arc::new(FakeBackend {
+                id,
+                fail,
+                calls: calls.clone(),
+            }) as Arc<dyn Backend>
+        };
+        let (preview, plan) = UpdatePlan::prepare(vec![
+            backend(BackendId::Aur, false),
+            backend(BackendId::Flatpak, true),
+            backend(BackendId::Flatpak, false),
+            backend(BackendId::Pacman, true),
+        ])
+        .await;
+        assert_eq!(preview.entries.len(), 1);
+        assert_eq!(preview.entries[0].id.source, crate::PackageSource::Flatpak);
+        assert!(calls.lock().unwrap().is_empty());
+        let report = plan.execute().await;
+        assert_eq!(*calls.lock().unwrap(), ["flatpak"]);
+        assert_eq!(report.errors.len(), 3);
+        assert_eq!(report.completed, ["flatpak"]);
+    }
+
+    #[tokio::test]
+    async fn aur_outage_keeps_the_reviewed_system_update() {
+        let calls = Arc::new(Mutex::new(vec![]));
+        let (_, plan) = UpdatePlan::prepare(vec![
+            Arc::new(FakeBackend {
+                id: BackendId::Pacman,
+                fail: false,
+                calls: calls.clone(),
+            }),
+            Arc::new(FakeBackend {
+                id: BackendId::Aur,
+                fail: true,
+                calls: calls.clone(),
+            }),
+        ])
+        .await;
+        let report = plan.execute().await;
+        assert_eq!(*calls.lock().unwrap(), ["pacman"]);
+        assert_eq!(report.errors.len(), 1);
     }
 
     #[tokio::test]

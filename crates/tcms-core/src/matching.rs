@@ -68,10 +68,10 @@ pub fn packages_match(original: &Package, candidate: &Package) -> bool {
     if a == b {
         return true;
     }
-    known_aliases(&a, &b)
+    canonical(&a) == canonical(&b)
 }
 
-fn known_aliases(a: &str, b: &str) -> bool {
+fn canonical(key: &str) -> &str {
     const ALIASES: &[&[&str]] = &[
         &["firefox", "firefoxesr", "firefoxbin"],
         &["chromium", "googlechrome", "chrome"],
@@ -88,7 +88,35 @@ fn known_aliases(a: &str, b: &str) -> bool {
     ];
     ALIASES
         .iter()
-        .any(|group| group.contains(&a) && group.contains(&b))
+        .find(|group| group.contains(&key))
+        .map_or(key, |group| group[0])
+}
+
+/// Index each distinct app key once per inventory instead of normalizing the
+/// entire inventory for every search result. Never merge same-source variants.
+pub struct AppIndex(std::collections::HashMap<String, Vec<crate::PackageSource>>);
+
+impl AppIndex {
+    pub fn new(installed: &[Package]) -> Self {
+        let mut keys = std::collections::HashMap::<String, Vec<crate::PackageSource>>::new();
+        for p in installed {
+            let key = normalize_app_key(&p.name, &p.id.id);
+            if !key.is_empty() {
+                let sources = keys.entry(canonical(&key).to_owned()).or_default();
+                if !sources.contains(&p.id.source) {
+                    sources.push(p.id.source);
+                }
+            }
+        }
+        Self(keys)
+    }
+
+    pub fn installed_elsewhere(&self, package: &Package) -> bool {
+        let key = normalize_app_key(&package.name, &package.id.id);
+        self.0
+            .get(canonical(&key))
+            .is_some_and(|sources| sources.iter().any(|s| *s != package.id.source))
+    }
 }
 
 /// Validate a package id/name before privileged operations.
@@ -140,6 +168,28 @@ mod tests {
         let a = pkg(PackageSource::Pacman, "code", "code");
         let b = pkg(PackageSource::Flatpak, "com.vscodium.codium", "VSCodium");
         assert!(packages_match(&a, &b));
+    }
+
+    #[test]
+    fn index_preserves_aliases_and_source_boundaries() {
+        let installed = [
+            pkg(PackageSource::Pacman, "code", "Code"),
+            pkg(PackageSource::Aur, "rustdesk-bin", "RustDesk"),
+            pkg(PackageSource::Flatpak, "org.example.Test", "Test"),
+        ];
+        let index = AppIndex::new(&installed);
+        for candidate in [
+            pkg(PackageSource::Flatpak, "com.vscodium.codium", "VSCodium"),
+            pkg(PackageSource::Pacman, "code-git", "code-git"),
+            pkg(PackageSource::Pacman, "rust", "Rust"),
+            pkg(PackageSource::Flatpak, "org.other.Test", "Test"),
+            pkg(PackageSource::Aur, "other", "!!!"),
+        ] {
+            assert_eq!(
+                index.installed_elsewhere(&candidate),
+                installed.iter().any(|p| packages_match(&candidate, p))
+            );
+        }
     }
 
     #[test]

@@ -51,6 +51,12 @@
     <keyword>aur</keyword>
   </keywords>
   <releases>
+    <release version="0.1.4" date="2026-12-19">
+      <description>
+        <p>Show installed packages before online AUR verification and index application matches.</p>
+        <p>Detect available package sources and offer an x86_64 AppImage alongside the Arch package.</p>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-11-02">
       <description>
         <p>Manage installed packages with source, type, size and installation-reason filters.</p>

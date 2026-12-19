@@ -7,7 +7,7 @@ use tcms_core::i18n::{t, t_args};
 use tcms_core::Package;
 
 use crate::store::UiBridge;
-use crate::widgets::{load_package_icon, package_action_button};
+use crate::widgets::{load_package_icon, package_action_button, text_row};
 
 pub fn push_detail_page(nav: &libadwaita::NavigationView, bridge: &UiBridge, package: Package) {
     let toolbar = libadwaita::ToolbarView::new();
@@ -241,13 +241,7 @@ fn build_detail_content(pkg: &Package, alts: &[Package], bridge: &UiBridge) -> S
         .permissions
         .clone()
         .unwrap_or_else(|| t("detail.permissions_unknown"));
-    perms.add(
-        &libadwaita::ActionRow::builder()
-            .use_markup(false)
-            .title(t("detail.permissions"))
-            .subtitle(perm_text)
-            .build(),
-    );
+    perms.add(&text_row(&t("detail.permissions"), &perm_text));
     if pkg.id.flatpak.as_ref().is_some_and(|r| r.kind == "app")
         && !pkg.installed_elsewhere
         && matches!(
@@ -404,11 +398,7 @@ fn info_row(
     link: Option<&str>,
     bridge: &UiBridge,
 ) -> libadwaita::ActionRow {
-    let row = libadwaita::ActionRow::builder()
-        .use_markup(false)
-        .title(title)
-        .subtitle(subtitle)
-        .build();
+    let row = text_row(title, subtitle);
     if let Some(uri) = link.filter(|u| u.starts_with("http://") || u.starts_with("https://")) {
         row.set_activatable(true);
         let window = bridge.window.clone();
@@ -443,10 +433,9 @@ fn source_row(pkg: &Package, bridge: &UiBridge) -> libadwaita::ActionRow {
     } else {
         state_label_local(pkg.state)
     };
-    let row = libadwaita::ActionRow::builder()
-        .use_markup(false)
-        .title(t(pkg.source_i18n_key()))
-        .subtitle(format!(
+    let row = text_row(
+        &t(pkg.source_i18n_key()),
+        &format!(
             "{} · {}\n{} · {}",
             pkg.id.display_ref(),
             state,
@@ -460,8 +449,8 @@ fn source_row(pkg: &Package, bridge: &UiBridge) -> libadwaita::ActionRow {
             pkg.size_bytes
                 .map(format_size)
                 .unwrap_or_else(|| t("inventory.size_unknown"))
-        ))
-        .build();
+        ),
+    );
     let btn = package_action_button(pkg, bridge);
     row.add_suffix(&btn);
     row
@@ -601,8 +590,9 @@ fn deliver_bug_report(bridge: &UiBridge, pkg: &Package, user_report: &str) {
 }
 
 fn launch_uri(window: &impl IsA<gtk4::Window>, uri: &str) -> bool {
-    let launcher = gtk4::UriLauncher::new(uri);
-    launcher.launch(Some(window), gio::Cancellable::NONE, |_| {});
+    let context =
+        crate::host_launch::context(Some(&gtk4::prelude::WidgetExt::display(window.as_ref())));
+    gio::AppInfo::launch_default_for_uri_async(uri, Some(&context), gio::Cancellable::NONE, |_| {});
     true
 }
 

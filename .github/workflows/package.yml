@@ -1,4 +1,4 @@
-name: Arch package and release
+name: Packages and release
 
 on:
   pull_request:
@@ -11,10 +11,48 @@ permissions:
   contents: read
 
 concurrency:
-  group: arch-package-${{ github.ref }}
-  cancel-in-progress: false
+  group: packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install Debian 13 build and desktop tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git ca-certificates curl pkg-config python3 patchelf file xz-utils \
+            libgtk-4-dev libadwaita-1-dev libflatpak-dev liblzma-dev libssl-dev \
+            libgdk-pixbuf-2.0-dev libglib2.0-bin libglib2.0-dev-bin librsvg2-common \
+            adwaita-icon-theme hicolor-icon-theme glib-networking flatpak dbus-daemon \
+            xvfb fonts-dejavu-core desktop-file-utils
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and bundle with the Debian glibc baseline
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: |
+          cargo build --release --locked -p tcms-app
+          useradd --create-home builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash scripts/build-appimage.sh
+      - name: Test on a Flatpak host without pacman
+        run: |
+          test ! -e /etc/pacman.conf
+          runuser -u builder -- bash scripts/test-appimage.sh dist/*.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-${{ github.sha }}
+          if-no-files-found: error
+          path: dist/*.AppImage
+
   package:
     runs-on: ubuntu-latest
     container:
@@ -33,7 +71,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Test release preparation
-        run: python scripts/test_prepare_release.py
+        run: |
+          python scripts/test_prepare_release.py
+          python scripts/test_apprun.py
+          shellcheck packaging/appimage/AppRun scripts/build-appimage.sh scripts/test-appimage.sh
       - name: Create unprivileged package builder
         run: |
           useradd --create-home builder
@@ -55,18 +96,62 @@ jobs:
           test "$(the-cursed-moon-store --version)" = "The Cursed Moon Store $tcms_version"
           ldd /usr/bin/the-cursed-moon-store > /tmp/tcms-ldd.txt
           cat /tmp/tcms-ldd.txt
-          ! grep -q 'not found' /tmp/tcms-ldd.txt
+          if grep -q 'not found' /tmp/tcms-ldd.txt; then exit 1; fi
           desktop-file-validate /usr/share/applications/com.cursedmoon.Store.desktop
           xmllint --noout /usr/share/metainfo/com.cursedmoon.Store.metainfo.xml
           xmllint --noout /usr/share/polkit-1/actions/com.cursedmoon.Store.policy
           test -s /usr/share/licenses/the-cursed-moon-store/LICENSE
       - uses: actions/upload-artifact@v4
         with:
-          name: arch-package-${{ github.sha }}
+          name: arch-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            dist/*.pkg.tar.zst
+            dist/*.tar.gz
+            dist/PKGBUILD
+            dist/SRCINFO
+            dist/SOURCE_COMMIT
+
+  verify:
+    needs: [package, appimage]
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base
+    steps:
+      - name: Install Arch desktop tools without the native store
+        run: |
+          pacman -Syu --noconfirm --needed python flatpak polkit xorg-server-xvfb \
+            dbus ttf-dejavu mesa fribidi harfbuzz libglvnd libxkbcommon libx11 libxrender libxext libxcb
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-${{ github.sha }}
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-${{ github.sha }}
+          path: dist
+      - name: Verify AppImage relocation, libraries and graphical startup on Arch
+        run: |
+          chmod +x dist/*.AppImage
+          useradd --create-home builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash scripts/test-appimage.sh dist/*.AppImage
+      - name: Verify both delivery formats
+        run: |
+          python scripts/prepare-release.py --output dist --checksums
+          cd dist
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ github.sha }}
           if-no-files-found: error
           include-hidden-files: true
           path: |
             dist/*.pkg.tar.zst
+            dist/*.AppImage
             dist/*.tar.gz
             dist/PKGBUILD
             dist/SRCINFO
@@ -75,7 +160,7 @@ jobs:
 
   release:
     if: needs.package.outputs.publish == 'true'
-    needs: package
+    needs: [package, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -86,7 +171,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: arch-package-${{ github.sha }}
+          name: packages-${{ github.sha }}
           path: dist
       - name: Verify release files
         working-directory: dist
@@ -108,5 +193,5 @@ jobs:
           gh release create "$TCMS_RELEASE_TAG" \
             --target "$GITHUB_SHA" --title "The Cursed Moon Store $TCMS_RELEASE_TAG" \
             --generate-notes \
-            dist/*.pkg.tar.zst dist/*.tar.gz dist/PKGBUILD dist/SRCINFO \
+            dist/*.pkg.tar.zst dist/*.AppImage dist/*.tar.gz dist/PKGBUILD dist/SRCINFO \
             dist/SHA256SUMS dist/SOURCE_COMMIT

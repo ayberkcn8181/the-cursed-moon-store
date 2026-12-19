@@ -59,6 +59,14 @@ pub fn package_list(packages: &[Package], bridge: &UiBridge) -> ScrolledWindow {
     scroll
 }
 
+/// ActionRow labels parse markup; package metadata is always literal text.
+pub(crate) fn text_row(title: &str, subtitle: &str) -> libadwaita::ActionRow {
+    libadwaita::ActionRow::builder()
+        .title(glib::markup_escape_text(title))
+        .subtitle(glib::markup_escape_text(subtitle))
+        .build()
+}
+
 fn package_row(pkg: &Package, bridge: &UiBridge) -> ListBoxRow {
     let version_bit = match (&pkg.available_version, pkg.state) {
         (Some(avail), InstallState::Updatable) => format!("{} → {avail}", pkg.version),
@@ -79,12 +87,8 @@ fn package_row(pkg: &Package, bridge: &UiBridge) -> ListBoxRow {
     } else {
         pkg.summary.clone()
     };
-    let row = libadwaita::ActionRow::builder()
-        .use_markup(false)
-        .title(&pkg.name)
-        .subtitle(format!("{summary}\n{source} · {version_bit}"))
-        .activatable(true)
-        .build();
+    let row = text_row(&pkg.name, &format!("{summary}\n{source} · {version_bit}"));
+    row.set_activatable(true);
 
     let icon = load_package_icon(pkg, bridge, 42);
     row.add_prefix(&icon);
@@ -226,7 +230,7 @@ pub fn installed_package_list(
     bridge: &UiBridge,
     state: Rc<std::cell::RefCell<tcms_core::inventory::Filter>>,
     largest: Rc<std::cell::Cell<bool>>,
-) -> GtkBox {
+) -> (GtkBox, gio::ListStore) {
     let content = GtkBox::new(Orientation::Vertical, 8);
     let search = gtk4::SearchEntry::builder()
         .placeholder_text(t("installed.search"))
@@ -234,9 +238,12 @@ pub fn installed_package_list(
         .build();
     content.append(&search);
     let model = gio::ListStore::new::<glib::BoxedAnyObject>();
-    for package in packages {
-        model.append(&glib::BoxedAnyObject::new(package.clone()));
-    }
+    let items: Vec<_> = packages
+        .iter()
+        .cloned()
+        .map(glib::BoxedAnyObject::new)
+        .collect();
+    model.splice(0, 0, &items);
     search.set_text(&state.borrow().query);
     let filter_state = state.clone();
     let filter = gtk4::CustomFilter::new(move |object| {
@@ -246,7 +253,7 @@ pub fn installed_package_list(
             .borrow::<Package>();
         filter_state.borrow().matches(&p)
     });
-    let filtered = gtk4::FilterListModel::new(Some(model), Some(filter.clone()));
+    let filtered = gtk4::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
     let search_state = state.clone();
     let search_filter = filter.clone();
     search.connect_search_changed(move |s| {
@@ -414,7 +421,7 @@ pub fn installed_package_list(
             .build(),
     );
     content.set_vexpand(true);
-    content
+    (content, model)
 }
 
 /// Actions for Explore / Installed / Updates lists.
@@ -687,7 +694,15 @@ mod tests {
                 package
             })
             .collect();
-        let content =
+        let mut sample = packages[0].clone();
+        sample.name = "Foo & Bar".into();
+        sample.summary = "Speed & safety <beta>".into();
+        let row = package_row(&sample, &bridge);
+        let labels = descendants::<gtk4::Label>(row.upcast_ref());
+        assert!(labels.iter().any(|l| l.text() == "Foo & Bar"));
+        assert!(labels.iter().any(|l| l.text().starts_with(&sample.summary)));
+
+        let (content, base_model) =
             installed_package_list(&packages, &bridge, Default::default(), Default::default());
         let search = content
             .first_child()
@@ -741,6 +756,15 @@ mod tests {
             .downcast::<glib::BoxedAnyObject>()
             .unwrap();
         assert_eq!(first.borrow::<Package>().id.id, "package-01999");
+        controls[1].set_selected(2);
+        assert_eq!(list.model().unwrap().n_items(), 0);
+        crate::pages::installed::apply_classification(
+            &base_model,
+            vec![(1999, packages[1999].clone()), (4, packages[4].clone())],
+            &["package-01999".to_string()].into_iter().collect(),
+        );
+        assert_eq!(list.model().unwrap().n_items(), 1);
+        controls[1].set_selected(0);
         controls[0].set_selected(0);
         controls[2].set_selected(0);
         assert_eq!(list.model().unwrap().n_items(), 2000);
