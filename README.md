@@ -14,7 +14,7 @@ A graphical software center for **Arch Linux and Arch-based distributions**, bui
 
 ## Features
 
-- Search applications and browse featured software from Flathub.
+- Search applications and browse featured software from Flathub. Revisit previously seen packages in **Explore → Offline catalog**.
 - Browse installed packages offline and filter by application type, source, installation reason and size. AUR verification updates source labels in the background.
 - Preview affected packages, dependencies and estimated download/disk sizes before changes.
 - Manage updates for user and system Flatpaks, with per-source results and optional cache-only downloads.
@@ -89,6 +89,10 @@ AUR previews show declared dependencies; the helper opens in a terminal for buil
 Use **Ctrl+F** to search the current Installed or Explore page, **Ctrl+1–5** to switch sections, and **Alt+Left** to return from application details. System maintenance is available from the main menu.
 
 New management features are available in English and Turkish; untranslated strings in other languages fall back to English. Diagnostic reports remove common private identifiers locally and remain editable before copying.
+
+The offline catalog keeps up to 10,000 previously seen packages for 30 days. Search within it to narrow the list (up to 300 matches per active source). Featured lists are reused for six hours; use **Refresh** to check sooner. If a source fails, its saved results are marked as cached. Installed status still comes from local package managers. Package downloads and updates require the relevant sources.
+
+To reset the catalog, close the store and remove `$XDG_CACHE_HOME/the-cursed-moon-store/catalog-v1.sqlite3` (normally under `~/.cache`). This does not remove installed software.
 
 Settings are stored in `$XDG_CONFIG_HOME/the-cursed-moon-store/config.toml`, defaulting to `~/.config/the-cursed-moon-store/config.toml`. Check the installed version with `the-cursed-moon-store --version`.
 

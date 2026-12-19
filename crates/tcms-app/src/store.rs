@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use tcms_aur::AurBackend;
+use tcms_core::offline::Catalog;
 use tcms_core::transactions::{PackageListing, UpdatePlan, UpdateReport, PACKAGE_TRANSACTIONS};
 use tcms_core::{
     fetch_flathub_collection, packages_match, search_text_for, AppConfig, Backend, FeaturedSection,
@@ -20,6 +21,7 @@ pub enum ReviewedAction {
 #[derive(Clone, Copy)]
 pub enum ListKind {
     Explore,
+    Saved,
     Installed,
 }
 
@@ -34,7 +36,7 @@ pub struct StoreService {
     search_cancel: Arc<std::sync::Mutex<tcms_core::cancel::Cancellation>>,
     updates_cache: Arc<tcms_core::cache::SnapshotCache<PackageListing>>,
     runtime: Arc<tokio::runtime::Runtime>,
-    installed_cache: Arc<tcms_core::cache::SnapshotCache<PackageListing>>,
+    installed_cache: Arc<tcms_core::cache::SnapshotCache<Arc<PackageListing>>>,
 }
 
 struct StoreInner {
@@ -363,17 +365,13 @@ impl StoreService {
             .unwrap_or_else(|e| e.into_inner())
             .cancel();
     }
-    fn explore(&self, text: &str, cancel: &tcms_core::cancel::Cancellation) -> PackageListing {
-        if text.trim().is_empty() {
-            return PackageListing::default();
-        }
-        let mut listing = self.search(
-            SearchQuery {
-                text: text.to_string(),
-                ..Default::default()
-            },
-            cancel,
-        );
+    fn explore(
+        &self,
+        text: &str,
+        saved: bool,
+        cancel: &tcms_core::cancel::Cancellation,
+    ) -> PackageListing {
+        let mut listing = self.search(text, saved, cancel);
         if cancel.is_cancelled() {
             return PackageListing::default();
         }
@@ -584,7 +582,7 @@ impl StoreService {
     pub fn installed(&self) -> PackageListing {
         // Installed is the full inventory of enabled sources. Explore filters
         // must never hide installed libraries, drivers or command-line tools.
-        self.collect_installed()
+        self.collect_installed().as_ref().clone()
     }
 
     pub fn updates(&self) -> PackageListing {
@@ -594,73 +592,88 @@ impl StoreService {
             .get_or_load(|| self.collect_updates(), |l| l.errors.is_empty())
     }
 
-    /// Featured home sections — apps only (never codecs/drivers/system).
-    pub fn featured(&self) -> Vec<FeaturedSection> {
-        let config = self.active_config();
-        let mut sections = self.runtime.block_on(async {
-            let mut sections = Vec::new();
-            if config.enable_flatpak {
-                let trending = fetch_flathub_collection("trending", 6);
-                let popular = fetch_flathub_collection("popular", 6);
-                let updated = fetch_flathub_collection("recently-updated", 6);
-                let (trending, popular, updated) = tokio::join!(trending, popular, updated);
-
-                let push = |sections: &mut Vec<FeaturedSection>,
-                            id: &str,
-                            title_key: &str,
-                            result: tcms_core::Result<Vec<Package>>| {
-                    match result {
-                        Ok(mut packages) => {
-                            packages.retain(|p| p.kind() == PackageKind::App);
-                            if !packages.is_empty() {
-                                sections.push(FeaturedSection {
-                                    id: id.into(),
-                                    title_key: title_key.into(),
-                                    packages,
-                                });
-                            }
-                        }
-                        Err(err) => {
-                            tracing::warn!(section = id, error = %err, "featured section failed")
+    /// Use recent collections immediately. A manual reload bypasses freshness.
+    fn featured(&self, refresh: bool) -> (Vec<FeaturedSection>, bool) {
+        let (config, flatpak) =
+            self.with_inner(|inner| (inner.config.clone(), inner.flatpak.clone()));
+        let mut sections = Vec::new();
+        let mut stale = false;
+        if flatpak.enabled() {
+            let mut cache = Catalog::open(&config);
+            let keys = [
+                ("trending", "featured.trending"),
+                ("popular", "featured.popular"),
+                ("recently-updated", "featured.updated"),
+            ];
+            let saved = keys.map(|(key, _)| cache.as_ref().and_then(|db| db.collection(key)));
+            let load = |i: usize| {
+                let key = keys[i].0;
+                let needed = refresh || saved[i].as_ref().is_none_or(|c| !c.fresh);
+                async move {
+                    if needed {
+                        Some(fetch_flathub_collection(key, 6).await)
+                    } else {
+                        None
+                    }
+                }
+            };
+            let (one, two, three) = self
+                .runtime
+                .block_on(async { tokio::join!(load(0), load(1), load(2)) });
+            for (((key, title), saved), result) in
+                keys.into_iter().zip(saved).zip([one, two, three])
+            {
+                let attempted = result.is_some();
+                let mut packages = match result {
+                    Some(Ok(items)) => items,
+                    Some(Err(e)) => {
+                        tracing::warn!(section=key, error=%e, "featured section unavailable");
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                };
+                packages.retain(|p| p.kind() == PackageKind::App);
+                if packages.is_empty() {
+                    let Some(collection) = saved else { continue };
+                    stale |= attempted;
+                    packages = collection.packages;
+                } else {
+                    for pkg in &mut packages {
+                        if let Ok(id) = self.runtime.block_on(flatpak.catalog_id(&pkg.id.id)) {
+                            pkg.id = id;
                         }
                     }
-                };
-
-                push(&mut sections, "trending", "featured.trending", trending);
-                push(&mut sections, "popular", "featured.popular", popular);
-                push(&mut sections, "updated", "featured.updated", updated);
-            }
-            sections
-        });
-
-        // When Flatpak is off or Flathub is unreachable, spotlight local installed apps.
-        if sections.is_empty()
-            && (config.enable_pacman || config.enable_flatpak || config.enable_aur)
-        {
-            let mut installed = self.installed().packages;
-            installed.retain(|p| p.kind() == PackageKind::App);
-            installed.truncate(12);
-            if !installed.is_empty() {
+                    if let Some(db) = &mut cache {
+                        db.remember(&packages, Some(key));
+                    }
+                }
                 sections.push(FeaturedSection {
-                    id: "installed-spotlight".into(),
-                    title_key: "featured.installed_spotlight".into(),
-                    packages: installed,
+                    id: key.into(),
+                    title_key: title.into(),
+                    packages,
                 });
             }
         }
-
-        let (_, flatpak, _) = self.backends();
-        for section in &mut sections {
-            for pkg in &mut section.packages {
-                if pkg.id.source == PackageSource::Flatpak && pkg.id.flatpak.is_none() {
-                    if let Ok(id) = self.runtime.block_on(flatpak.catalog_id(&pkg.id.id)) {
-                        pkg.id = id;
-                    }
-                }
+        if sections.is_empty() {
+            let packages: Vec<_> = self
+                .collect_installed()
+                .packages
+                .iter()
+                .filter(|p| p.kind() == PackageKind::App)
+                .take(6)
+                .cloned()
+                .collect();
+            if !packages.is_empty() {
+                sections.push(FeaturedSection {
+                    id: "installed-spotlight".into(),
+                    title_key: "featured.installed_spotlight".into(),
+                    packages,
+                });
             }
-            self.annotate_install_states(&mut section.packages);
+        } else {
+            self.annotate_rows(sections.iter_mut().flat_map(|s| s.packages.iter_mut()));
         }
-        sections
+        (sections, stale)
     }
 
     /// Mark packages that are already installed, including cross-source matches
@@ -669,11 +682,15 @@ impl StoreService {
         if packages.is_empty() {
             return Vec::new();
         }
+        self.annotate_rows(packages.iter_mut())
+    }
+
+    fn annotate_rows<'a>(&self, packages: impl Iterator<Item = &'a mut Package>) -> Vec<String> {
         let listing = self.collect_installed();
-        let installed = listing.packages;
+        let installed = &listing.packages;
         let exact: std::collections::HashMap<_, _> = installed.iter().map(|p| (&p.id, p)).collect();
-        let index = tcms_core::matching::AppIndex::new(&installed);
-        for pkg in packages.iter_mut() {
+        let index = tcms_core::matching::AppIndex::new(installed);
+        for pkg in packages {
             // AUR packages are stored by pacman. Even before AUR responds,
             // their precise local identity takes priority over display aliases.
             if let Some(exact) = exact.get(&pkg.id).or_else(|| {
@@ -708,7 +725,7 @@ impl StoreService {
                 pkg.installed_elsewhere = true;
             }
         }
-        listing.errors
+        listing.errors.clone()
     }
 
     pub fn refresh_sources(&self) -> Vec<String> {
@@ -1126,7 +1143,7 @@ impl StoreService {
     {
         let store = self.clone();
         let (tx, rx) = mpsc::channel();
-        let cancel = if matches!(kind, ListKind::Explore) {
+        let cancel = if matches!(kind, ListKind::Explore | ListKind::Saved) {
             let mut c = self.search_cancel.lock().unwrap_or_else(|e| e.into_inner());
             c.cancel();
             *c = Default::default();
@@ -1136,7 +1153,9 @@ impl StoreService {
         };
         if !spawn_named("tcms-fetch", move || {
             let packages = match kind {
-                ListKind::Explore => store.explore(&query, &cancel),
+                ListKind::Explore | ListKind::Saved => {
+                    store.explore(&query, matches!(kind, ListKind::Saved), &cancel)
+                }
                 ListKind::Installed => store.installed(),
             };
             let _ = tx.send(packages);
@@ -1157,60 +1176,110 @@ impl StoreService {
         );
     }
 
-    pub fn fetch_featured_async<F>(&self, on_done: F)
+    pub fn fetch_featured_async<F>(&self, refresh: bool, on_done: F)
     where
-        F: FnOnce(Vec<FeaturedSection>) + 'static,
+        F: FnOnce((Vec<FeaturedSection>, bool)) + 'static,
     {
         let store = self.clone();
         let (tx, rx) = mpsc::channel();
         if !spawn_named("tcms-featured", move || {
-            let _ = tx.send(store.featured());
+            let _ = tx.send(store.featured(refresh));
         }) {
-            on_done(Vec::new());
+            on_done((Vec::new(), false));
             return;
         }
-        poll_local(rx, Vec::new(), on_done);
+        poll_local(rx, (Vec::new(), false), on_done);
     }
 
     fn search(
         &self,
-        query: SearchQuery,
+        text: &str,
+        saved: bool,
         cancel: &tcms_core::cancel::Cancellation,
     ) -> PackageListing {
-        let (pacman, flatpak, aur) = self.backends();
-        self.runtime.block_on(async {
-            tokio::select! { _=cancel.cancelled()=>PackageListing::default(), listing=async {
-                let (p, f, a) = tokio::join!(
-                    async {
-                        if pacman.enabled() {
-                            Some(pacman.search(&query).await.map(|r| r.packages))
-                        } else {
-                            None
-                        }
-                    },
-                    async {
-                        if flatpak.enabled() {
-                            Some(flatpak.search(&query).await.map(|r| r.packages))
-                        } else {
-                            None
-                        }
-                    },
-                    async {
-                        if aur.enabled() {
-                            Some(aur.search(&query).await.map(|r| r.packages))
-                        } else {
-                            None
-                        }
-                    },
-                );
-                collect_results([("pacman", p), ("flatpak", f), ("aur", a)])
-            } => listing }
-        })
+        let (config, pacman, flatpak, aur) = self.with_inner(|inner| {
+            (
+                inner.config.clone(),
+                inner.pacman.clone(),
+                inner.flatpak.clone(),
+                inner.aur.clone(),
+            )
+        });
+        let mut cache = Catalog::open(&config);
+        let query = SearchQuery {
+            text: text.trim().to_owned(),
+            ..Default::default()
+        };
+        let backends: [&dyn Backend; 3] = [&pacman, &flatpak, &aur];
+        let results = self.runtime.block_on(async {
+            tokio::select! {
+                _ = cancel.cancelled() => [None,None,None],
+                results = async {
+                    let (p,f,a) = tokio::join!(
+                        search_source(backends[0],&query,saved),
+                        search_source(backends[1],&query,saved),
+                        search_source(backends[2],&query,saved)
+                    );
+                    [p,f,a]
+                } => results
+            }
+        });
+        let mut listing = PackageListing::default();
+        for (backend, result) in backends.into_iter().zip(results) {
+            if cancel.is_cancelled() {
+                return PackageListing::default();
+            }
+            if !backend.enabled() {
+                continue;
+            }
+            let source = backend.id().source();
+            if let Some(Ok(packages)) = result {
+                if let Some(db) = &mut cache {
+                    db.remember(&packages, None);
+                }
+                listing.packages.extend(packages);
+                continue;
+            }
+            let mut cached = cache
+                .as_ref()
+                .map(|db| db.search(source, text))
+                .unwrap_or_default();
+            if let Some(Err(error)) = result {
+                let note = if cached.is_empty() {
+                    String::new()
+                } else {
+                    tcms_core::t("catalog.cached")
+                };
+                listing
+                    .errors
+                    .push(format!("{}: {error} {note}", source.as_str()));
+            }
+            // The saved catalog must not start network requests as rows scroll into view.
+            for p in &mut cached {
+                let remote = p.icon_url.take().or_else(|| {
+                    p.icon_name
+                        .as_ref()
+                        .filter(|name| tcms_core::icons::is_remote_icon(name))
+                        .cloned()
+                });
+                if let Some(url) = remote {
+                    p.icon_name = tcms_core::icons::cached_icon_path_if_exists(&url)
+                        .map(|path| path.to_string_lossy().into_owned());
+                }
+            }
+            listing.packages.extend(cached);
+        }
+        if !backends.iter().any(|b| b.enabled()) {
+            listing.errors.push(tcms_core::t("catalog.no_sources"));
+        } else if saved && cache.is_none() {
+            listing.errors.push(tcms_core::t("catalog.cache_failed"));
+        }
+        listing
     }
 
-    fn collect_installed(&self) -> PackageListing {
+    fn collect_installed(&self) -> Arc<PackageListing> {
         self.installed_cache.get_or_load(
-            || self.load_installed(),
+            || Arc::new(self.load_installed()),
             |listing| listing.errors.is_empty(),
         )
     }
@@ -1336,6 +1405,18 @@ impl StoreService {
 }
 
 type BackendListing = Option<tcms_core::Result<Vec<Package>>>;
+
+async fn search_source(backend: &dyn Backend, query: &SearchQuery, saved: bool) -> BackendListing {
+    if saved || !backend.enabled() {
+        return None;
+    }
+    Some(
+        tokio::time::timeout(Duration::from_secs(15), backend.search(query))
+            .await
+            .map_err(|_| tcms_core::Error::Message("Search timed out".into()))
+            .and_then(|r| r.map(|results| results.packages)),
+    )
+}
 
 /// Bound reads only. Never interrupt a package transaction or a Polkit prompt.
 async fn inventory_read(

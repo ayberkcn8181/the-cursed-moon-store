@@ -12,6 +12,7 @@ use crate::widgets::{featured_view, page_shell, paged_package_list};
 
 const CATEGORIES: &[(&str, &str)] = &[
     ("", "category.all"),
+    ("@saved", "catalog.saved"),
     ("Game", "category.games"),
     ("AudioVideo", "category.multimedia"),
     ("Graphics", "category.graphics"),
@@ -50,6 +51,7 @@ impl ExplorePage {
         let category = Rc::new(RefCell::new(String::new()));
         let request_id = Rc::new(Cell::new(0));
 
+        let debounce = Rc::new(Cell::new(0u64));
         let chips = GtkBox::new(Orientation::Horizontal, 6);
         chips.set_halign(gtk4::Align::Start);
         let mut first_btn: Option<gtk4::ToggleButton> = None;
@@ -70,10 +72,12 @@ impl ExplorePage {
             let bridge2 = bridge.clone();
             let search2 = search.clone();
             let request_id2 = request_id.clone();
+            let debounce = debounce.clone();
             btn.connect_toggled(move |btn| {
                 if !btn.is_active() {
                     return;
                 }
+                debounce.set(debounce.get() + 1);
                 *cat.borrow_mut() = cat_id.clone();
                 refresh_explore(
                     &list_host2,
@@ -99,7 +103,6 @@ impl ExplorePage {
         container.append(&list_host);
 
         let root = page_shell(&t("explore.title"), &container);
-        let debounce = Rc::new(Cell::new(0));
         let page = Self {
             root,
             list_host: list_host.clone(),
@@ -134,10 +137,14 @@ impl ExplorePage {
     }
 
     fn show_featured(&self) {
-        show_featured_into(&self.list_host, &self.bridge, &self.request_id);
+        show_featured_into(&self.list_host, &self.bridge, &self.request_id, false);
     }
 
     pub fn reload(&self) {
+        if self.search.text().trim().is_empty() && self.category.borrow().is_empty() {
+            show_featured_into(&self.list_host, &self.bridge, &self.request_id, true);
+            return;
+        }
         refresh_explore(
             &self.list_host,
             &self.bridge,
@@ -160,10 +167,10 @@ fn refresh_explore(
     category: &str,
 ) {
     if text.trim().is_empty() && category.is_empty() {
-        show_featured_into(list_host, bridge, request_id);
+        show_featured_into(list_host, bridge, request_id, false);
         return;
     }
-    let query = if text.trim().is_empty() {
+    let query = if text.trim().is_empty() && category != "@saved" {
         category.to_string()
     } else {
         text.to_string()
@@ -187,7 +194,23 @@ fn show_spinner(list_host: &GtkBox) {
     list_host.append(&spinner);
 }
 
-fn show_featured_into(list_host: &GtkBox, bridge: &UiBridge, request_id: &Rc<Cell<u64>>) {
+fn notice(host: &GtkBox, key: &str) {
+    host.append(
+        &gtk4::Label::builder()
+            .label(t(key))
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+}
+
+fn show_featured_into(
+    list_host: &GtkBox,
+    bridge: &UiBridge,
+    request_id: &Rc<Cell<u64>>,
+    refresh: bool,
+) {
     bridge.store.cancel_search();
     clear_host(list_host);
     let loading = libadwaita::StatusPage::builder()
@@ -203,13 +226,18 @@ fn show_featured_into(list_host: &GtkBox, bridge: &UiBridge, request_id: &Rc<Cel
     let list_host2 = list_host.clone();
     let bridge2 = bridge.clone();
     let request_id2 = request_id.clone();
-    bridge.store.fetch_featured_async(move |sections| {
-        if request_id2.get() != id {
-            return;
-        }
-        clear_host(&list_host2);
-        list_host2.append(&featured_view(&sections, &bridge2));
-    });
+    bridge
+        .store
+        .fetch_featured_async(refresh, move |(sections, stale)| {
+            if request_id2.get() != id {
+                return;
+            }
+            clear_host(&list_host2);
+            if stale {
+                notice(&list_host2, "catalog.cached");
+            }
+            list_host2.append(&featured_view(&sections, &bridge2));
+        });
 }
 
 fn filter_by_category(packages: Vec<Package>, category: &str) -> Vec<Package> {
@@ -243,17 +271,28 @@ fn run_search(
     let list_host2 = list_host.clone();
     let bridge2 = bridge.clone();
     let request_id2 = request_id.clone();
-    bridge
-        .store
-        .fetch_async(ListKind::Explore, text, move |listing| {
-            if request_id2.get() != id {
-                return;
-            }
-            let packages = filter_by_category(listing.packages, &category);
-            clear_host(&list_host2);
-            crate::widgets::append_listing_errors(&list_host2, &listing.errors);
-            if !packages.is_empty() || listing.errors.is_empty() {
-                list_host2.append(&paged_package_list(&packages, &bridge2));
-            }
-        });
+    let saved = category == "@saved";
+    let kind = if saved {
+        ListKind::Saved
+    } else {
+        ListKind::Explore
+    };
+    bridge.store.fetch_async(kind, text, move |listing| {
+        if request_id2.get() != id {
+            return;
+        }
+        let packages = if saved {
+            listing.packages
+        } else {
+            filter_by_category(listing.packages, &category)
+        };
+        clear_host(&list_host2);
+        if saved {
+            notice(&list_host2, "catalog.saved_hint");
+        }
+        crate::widgets::append_listing_errors(&list_host2, &listing.errors);
+        if !packages.is_empty() || listing.errors.is_empty() {
+            list_host2.append(&paged_package_list(packages, &bridge2));
+        }
+    });
 }

@@ -130,7 +130,7 @@ fn package_row(pkg: &Package, bridge: &UiBridge) -> ListBoxRow {
 
 /// Full installed inventories can contain thousands of packages. Keep all
 /// records in the model, but construct widgets only as GTK binds visible rows.
-pub fn paged_package_list(packages: &[Package], bridge: &UiBridge) -> GtkBox {
+pub fn paged_package_list(packages: Vec<Package>, bridge: &UiBridge) -> GtkBox {
     use std::{cell::Cell, rc::Rc};
     use tcms_core::{catalog, PackageSource};
     let root = GtkBox::new(Orientation::Vertical, 8);
@@ -152,7 +152,6 @@ pub fn paged_package_list(packages: &[Package], bridge: &UiBridge) -> GtkBox {
     host.set_vexpand(true);
     root.append(&controls);
     root.append(&host);
-    let packages = packages.to_vec();
     let page = Rc::new(Cell::new(0usize));
     let selected = Rc::new(Cell::new(None));
     let render: Rc<dyn Fn()> = {

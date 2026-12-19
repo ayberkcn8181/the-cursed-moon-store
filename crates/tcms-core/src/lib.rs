@@ -9,6 +9,7 @@ pub mod host_environment;
 pub mod i18n;
 pub mod icons;
 pub mod matching;
+pub mod offline;
 pub mod package;
 pub mod process;
 pub mod transactions;

@@ -51,6 +51,11 @@
     <keyword>aur</keyword>
   </keywords>
   <releases>
+    <release version="0.1.5" date="2026-12-19">
+      <description>
+        <p>Browse previously seen packages offline, reuse featured collections and reduce catalog memory use.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-19">
       <description>
         <p>Show installed packages before online AUR verification and index application matches.</p>
