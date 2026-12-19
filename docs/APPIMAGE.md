@@ -1,10 +1,9 @@
 # AppImage
 
-The x86_64 AppImage is an alternative download for current Arch Linux and
-Arch-based distributions. It includes GTK4, libadwaita, their non-system library
+The x86_64 AppImage is an alternative download for Arch-based desktops and
+compatible Linux systems with Flatpak. It includes GTK4, libadwaita, their non-system library
 dependencies, icons, GLib schemas and GdkPixbuf modules. It uses the host's glibc,
-graphics drivers, fonts and desktop session. Builds use a fully updated Arch
-container; older distributions and glibc versions are not supported.
+graphics drivers, fonts and desktop session. Builds use Debian 13 (glibc 2.41). The same file is tested on Debian 13 and current Arch Linux. Older glibc versions are not supported. Without pacman, system package and AUR sources are disabled. The store does not manage DEB or RPM packages or update immutable OS images.
 
 ## Running
 
@@ -28,12 +27,11 @@ source without overwriting saved preferences. Restart after installing them.
 Arch package management needs the host's `pacman` and `checkupdates` (`pacman-contrib`),
 `flatpak` for Flatpak support, and `pkexec` (`polkit`) with an authentication agent
 for system transactions. AUR installs require a supported terminal, `script`, `paru` or `yay` and their build
-dependencies. Current Arch image decoding also uses the host's `glycin` package
-and its `bubblewrap` sandbox. These helper programs and the system package
-database are not bundled. On a minimal desktop, install the host tools first:
+dependencies. These helper programs and the system package
+database are not bundled. On a minimal Arch desktop, install the host tools first:
 
 ```bash
-sudo pacman -Syu --needed pacman-contrib flatpak polkit glycin
+sudo pacman -Syu --needed pacman-contrib flatpak polkit
 ```
 Do not run the entire AppImage with sudo.
 
@@ -51,13 +49,13 @@ installed through the store or its user configuration.
 
 ## Building and validation
 
-The `Packages and release` workflow builds and tests the native Arch package,
-then bundles that same executable. To reproduce in an up-to-date Arch build
-environment, install the dependencies listed in `.github/workflows/package.yml`,
-build/install the native package, and run as a regular user from the checkout:
+The `Packages and release` workflow builds the AppImage and the native Arch
+package independently from the same commit. On Debian 13, install the build
+dependencies listed in the workflow's `appimage` job. As a regular user run:
 
 ```bash
-bash scripts/build-appimage.sh /usr/bin/the-cursed-moon-store
+CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked -p tcms-app
+bash scripts/build-appimage.sh
 bash scripts/test-appimage.sh dist/*.AppImage
 ```
 
@@ -70,6 +68,6 @@ Polkit prompts still need a real desktop test.
 
 The bundle records build package versions, OS information and the glibc baseline
 under `usr/share/the-cursed-moon-store/`, alongside dependency license notices
-under `usr/share/licenses/`. AppRun saves only the variables it changes. Every
+under `usr/share/doc/` and `usr/share/licenses/`. AppRun saves only the variables it changes. Every
 backend command and GIO application launch restores those variables for the
 host process without changing the store's process-wide environment.

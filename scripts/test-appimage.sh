@@ -3,7 +3,7 @@ set -euo pipefail
 trap 'echo "AppImage smoke test failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")/.."
 image=$(realpath "$1")
-version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
 check_version() {
   local actual_version status
   if actual_version=$("$@" --version); then
@@ -43,7 +43,7 @@ for _ in 1 2 3 4 5; do
   sleep 1
 done
 test -S /tmp/.X11-unix/X98
-# Isolated settings/cache, real host pacman inventory, no privileged mutations.
+# Isolated settings/cache, host package tools, no privileged mutations.
 mkdir -p "$work/home"
 set +e
 HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/home/.cache" \

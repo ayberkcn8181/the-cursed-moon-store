@@ -29,7 +29,7 @@ A graphical software center for **Arch Linux and Arch-based distributions**, bui
 
 ## Requirements
 
-- An up-to-date Arch-based system; prebuilt packages target **x86_64**.
+- An up-to-date Arch-based system for native packages, or a compatible desktop with Flatpak for the AppImage. Prebuilt downloads target **x86_64**.
 - GTK 4.14+ and libadwaita 1.6+.
 - A desktop session with a Polkit authentication agent for system package operations.
 - Optional: `paru` or `yay` and a supported terminal (such as Konsole or XTerm) for interactive AUR review.
@@ -59,7 +59,7 @@ chmod +x ./the-cursed-moon-store-*-x86_64.AppImage &&
 ./the-cursed-moon-store-*-x86_64.AppImage
 ```
 
-The AppImage bundles the graphical interface, not system package managers. It is built and tested on current Arch Linux. On compatible hosts without pacman, only available sources such as Flatpak are enabled. RPM and DEB management are not included. See [AppImage requirements and FUSE fallback](docs/APPIMAGE.md).
+The AppImage bundles the graphical interface, not system package managers. It is built on Debian 13 (glibc 2.41) and tested on both Debian 13 and current Arch Linux. On compatible hosts without pacman, only available sources such as Flatpak are enabled. RPM and DEB management are not included. See [AppImage requirements and FUSE fallback](docs/APPIMAGE.md).
 
 ### Build from source
 

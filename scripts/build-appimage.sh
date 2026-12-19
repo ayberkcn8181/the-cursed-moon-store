@@ -4,11 +4,11 @@ trap 'echo "AppImage build failed at line $LINENO" >&2' ERR
 cd "$(dirname "$0")/.."
 
 if [[ $(uname -m) != x86_64 || $(id -u) == 0 ]]; then
-  echo 'Build as a regular user on an up-to-date x86_64 Arch system.' >&2
+  echo 'Build as a regular user in the x86_64 Debian 13 build environment.' >&2
   exit 1
 fi
-binary=$(realpath "${1:-/usr/bin/the-cursed-moon-store}")
-version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+binary=$(realpath "${1:-target/release/the-cursed-moon-store}")
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
 test "$("$binary" --version)" = "The Cursed Moon Store $version"
 mkdir -p dist
 work=$(mktemp -d)
@@ -28,17 +28,22 @@ download https://github.com/AppImage/type2-runtime/releases/download/20251108/ru
 export APPIMAGE_EXTRACT_AND_RUN=1
 
 # Dynamic modules are not visible in the executable's ELF dependencies.
+libdir=$(pkg-config --variable=libdir glib-2.0)
+pixbufdir=$(pkg-config --variable=gdk_pixbuf_moduledir gdk-pixbuf-2.0)
+query_loaders=$(pkg-config --variable=gdk_pixbuf_query_loaders gdk-pixbuf-2.0)
+gio_query=$(pkg-config --variable=gio_querymodules gio-2.0)
+test -n "$libdir"
+test -n "$pixbufdir"
+query_loaders=${query_loaders:-$libdir/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders}
 libraries=()
 shopt -s nullglob
-pixbuf_modules=(/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so)
+pixbuf_modules=("$pixbufdir"/*.so)
 # Modern Arch uses Glycin and may ship no legacy GdkPixbuf modules.
 # Bundle optional modules when present; an empty directory is valid.
-for module in "${pixbuf_modules[@]}" /usr/lib/gio/modules/*.so; do
+for module in "${pixbuf_modules[@]}" "$libdir"/gio/modules/*.so; do
   libraries+=(--library "$module")
 done
-# makepkg and the Arch repositories already strip these binaries. The older
-# strip bundled with linuxdeploy cannot read modern Arch RELR sections. Use
-# Arch's current patchelf as well when rewriting these modern ELF files.
+# Use the distribution's patchelf and strip the Rust executable before bundling.
 NO_STRIP=1 PATCHELF=/usr/bin/patchelf "$work/linuxdeploy.AppImage" --appdir "$appdir" \
   --executable "$binary" \
   --desktop-file data/com.cursedmoon.Store.desktop \
@@ -49,13 +54,13 @@ NO_STRIP=1 PATCHELF=/usr/bin/patchelf "$work/linuxdeploy.AppImage" --appdir "$ap
 # Relative loader names resolve through AppRun's library path after relocation.
 : > "$appdir/usr/lib/loaders.cache"
 if (( ${#pixbuf_modules[@]} > 0 )); then
-  /usr/bin/gdk-pixbuf-query-loaders "${pixbuf_modules[@]}" | \
-    sed 's|"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/|"|g' > "$appdir/usr/lib/loaders.cache"
+  "$query_loaders" "${pixbuf_modules[@]}" | \
+    sed "s|$pixbufdir/||g" > "$appdir/usr/lib/loaders.cache"
 fi
-for module in /usr/lib/gio/modules/*.so; do
+for module in "$libdir"/gio/modules/*.so; do
   ln -s "../../$(basename "$module")" "$appdir/usr/lib/gio/modules/$(basename "$module")"
 done
-gio-querymodules "$appdir/usr/lib/gio/modules"
+"${gio_query:-gio-querymodules}" "$appdir/usr/lib/gio/modules"
 
 mkdir -p "$appdir/usr/share/glib-2.0" "$appdir/usr/share/icons/hicolor"
 cp -a /usr/share/glib-2.0/schemas "$appdir/usr/share/glib-2.0/"
@@ -66,8 +71,15 @@ install -Dm644 packaging/appimage/environment.keys "$appdir/usr/share/the-cursed
 install -Dm644 data/com.cursedmoon.Store.metainfo.xml "$appdir/usr/share/metainfo/com.cursedmoon.Store.metainfo.xml"
 install -Dm644 LICENSE "$appdir/usr/share/licenses/the-cursed-moon-store/LICENSE"
 # Preserve dependency notices and exact versions for release provenance.
-cp -a /usr/share/licenses/. "$appdir/usr/share/licenses/"
-pacman -Q > "$appdir/usr/share/the-cursed-moon-store/build-packages.txt"
+if command -v dpkg-query >/dev/null; then
+  mkdir -p "$appdir/usr/share/doc"
+  (cd /usr/share/doc && cp -L --parents -- */copyright "$appdir/usr/share/doc/")
+  cp -a /usr/share/common-licenses "$appdir/usr/share/"
+  dpkg-query -W > "$appdir/usr/share/the-cursed-moon-store/build-packages.txt"
+else
+  cp -a /usr/share/licenses/. "$appdir/usr/share/licenses/"
+  pacman -Q > "$appdir/usr/share/the-cursed-moon-store/build-packages.txt"
+fi
 cp /etc/os-release "$appdir/usr/share/the-cursed-moon-store/build-os-release"
 getconf GNU_LIBC_VERSION > "$appdir/usr/share/the-cursed-moon-store/glibc-baseline.txt"
 
