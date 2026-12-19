@@ -2,6 +2,7 @@ use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Orientation, Spinner};
 
 use tcms_core::i18n::t;
+use tcms_core::{ForeignStatus, Package, PackageSource};
 
 use crate::store::{ListKind, UiBridge};
 use crate::widgets::{installed_package_list, page_shell};
@@ -51,15 +52,15 @@ impl InstalledPage {
         focus(self.list_host.upcast_ref());
     }
     pub fn reload(&self) {
-        while let Some(child) = self.list_host.first_child() {
-            self.list_host.remove(&child);
+        // Leave the last snapshot visible while reading the local databases.
+        if self.list_host.first_child().is_none() {
+            let spinner = Spinner::new();
+            spinner.set_spinning(true);
+            spinner.set_halign(gtk4::Align::Center);
+            spinner.set_valign(gtk4::Align::Center);
+            spinner.set_vexpand(true);
+            self.list_host.append(&spinner);
         }
-        let spinner = Spinner::new();
-        spinner.set_spinning(true);
-        spinner.set_halign(gtk4::Align::Center);
-        spinner.set_valign(gtk4::Align::Center);
-        spinner.set_vexpand(true);
-        self.list_host.append(&spinner);
 
         let list_host = self.list_host.clone();
         let bridge = self.bridge.clone();
@@ -91,8 +92,57 @@ impl InstalledPage {
                         .build();
                     list_host.append(&empty);
                 } else {
-                    list_host.append(&installed_package_list(&packages, &bridge, filter, largest));
+                    let (content, model) =
+                        installed_package_list(&packages, &bridge, filter, largest);
+                    list_host.append(&content);
+                    if !bridge.store.active_config().enable_aur {
+                        return;
+                    }
+                    let foreign: Vec<_> = packages
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.foreign_status == Some(ForeignStatus::Unverified))
+                        .collect();
+                    if foreign.is_empty() {
+                        return;
+                    }
+                    let names = foreign.iter().map(|(_, p)| p.id.id.clone()).collect();
+                    bridge.store.classify_foreign_async(names, move |result| {
+                        if request_id.get() != id {
+                            return;
+                        }
+                        match result {
+                            Ok(known) => apply_classification(&model, foreign, &known),
+                            Err(error) => {
+                                tracing::warn!(%error, "AUR classification unavailable");
+                                let hint = gtk4::Label::builder()
+                                    .label(t("inventory.aur_offline"))
+                                    .xalign(0.0)
+                                    .wrap(true)
+                                    .css_classes(["dim-label"])
+                                    .build();
+                                list_host.prepend(&hint);
+                            }
+                        }
+                    });
                 }
             });
+    }
+}
+
+/// Positions refer to the unsorted base model, not the user's filtered view.
+pub(crate) fn apply_classification(
+    model: &gio::ListStore,
+    foreign: Vec<(usize, Package)>,
+    known: &std::collections::HashSet<String>,
+) {
+    for (position, mut package) in foreign {
+        if known.contains(&package.id.id) {
+            package.id.source = PackageSource::Aur;
+            package.foreign_status = Some(ForeignStatus::InAur);
+        } else {
+            package.foreign_status = Some(ForeignStatus::Local);
+        }
+        model.splice(position as u32, 1, &[glib::BoxedAnyObject::new(package)]);
     }
 }

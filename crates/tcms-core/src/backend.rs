@@ -87,3 +87,52 @@ pub trait Backend: Send + Sync {
         }
     }
 }
+
+/// Detect tools in the host session, never in an AppImage's library directory.
+/// A binary called pacman alone (for example the game) is not an Arch installation.
+#[derive(Debug, Clone, Copy)]
+pub struct HostSources {
+    pub pacman: bool,
+    pub flatpak: bool,
+}
+
+impl HostSources {
+    pub fn detect() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let available = |tool: &str| {
+            std::env::split_paths(&path).any(|dir| {
+                dir.is_absolute()
+                    && dir
+                        .join(tool)
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+        };
+        Self::probe(
+            available,
+            std::path::Path::new("/etc/pacman.conf").is_file(),
+        )
+    }
+
+    fn probe(available: impl Fn(&str) -> bool, pacman_config: bool) -> Self {
+        Self {
+            pacman: pacman_config && available("pacman"),
+            flatpak: available("flatpak"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn flatpak_only_host_never_enables_arch_tools_by_name_alone() {
+        let host = HostSources::probe(|_| true, false);
+        assert!(host.flatpak && !host.pacman);
+        let host = HostSources::probe(|name| name == "pacman", true);
+        assert!(host.pacman && !host.flatpak);
+        let host = HostSources::probe(|_| false, true);
+        assert!(!host.pacman && !host.flatpak);
+    }
+}

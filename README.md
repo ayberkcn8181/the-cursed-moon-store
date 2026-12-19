@@ -15,7 +15,7 @@ A graphical software center for **Arch Linux and Arch-based distributions**, bui
 ## Features
 
 - Search applications and browse featured software from Flathub.
-- Filter installed packages by application type, source, installation reason and size.
+- Browse installed packages offline and filter by application type, source, installation reason and size. AUR verification updates source labels in the background.
 - Preview affected packages, dependencies and estimated download/disk sizes before changes.
 - Manage updates for user and system Flatpaks, with per-source results and optional cache-only downloads.
 - Inspect transaction history, copy diagnostic reports and cancel queued operations.
@@ -38,7 +38,7 @@ The Arch package declares its runtime dependencies, which pacman resolves during
 
 ## Installation
 
-### Download a release
+### Arch package
 
 Download the **`.pkg.tar.zst`** asset and **`SHA256SUMS`** from [GitHub Releases](https://github.com/ayberkcn8181/the-cursed-moon-store/releases/latest) into a new directory. From that directory, run:
 
@@ -48,6 +48,18 @@ sudo pacman -U ./the-cursed-moon-store-*.pkg.tar.zst
 ```
 
 GitHub's **Source code (zip)** and **Source code (tar.gz)** downloads contain source files for building the project.
+
+### AppImage (x86_64)
+
+Download the **.AppImage** and **SHA256SUMS** from the [same release](https://github.com/ayberkcn8181/the-cursed-moon-store/releases/latest) into an empty directory. Run as your regular user:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS &&
+chmod +x ./the-cursed-moon-store-*-x86_64.AppImage &&
+./the-cursed-moon-store-*-x86_64.AppImage
+```
+
+The AppImage bundles the graphical interface, not system package managers. It is built and tested on current Arch Linux. On compatible hosts without pacman, only available sources such as Flatpak are enabled. RPM and DEB management are not included. See [AppImage requirements and FUSE fallback](docs/APPIMAGE.md).
 
 ### Build from source
 

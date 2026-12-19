@@ -163,6 +163,37 @@ impl AurBackend {
         Ok(map)
     }
 
+    /// Local-only fallback when the complete pacman inventory is disabled or failed.
+    pub async fn local_foreign(&self) -> Result<Vec<Package>> {
+        self.ensure_enabled()?;
+        Ok(self
+            .foreign_packages()
+            .await?
+            .into_iter()
+            .map(|(name, version)| {
+                let mut p = Package::stub(
+                    PackageSource::Pacman,
+                    &name,
+                    &name,
+                    "",
+                    &version,
+                    InstallState::Installed,
+                );
+                p.foreign_status = Some(tcms_core::ForeignStatus::Unverified);
+                p
+            })
+            .collect())
+    }
+
+    /// Only query names already identified as foreign by the local package database.
+    pub async fn classify_names(
+        &self,
+        names: &[String],
+    ) -> Result<std::collections::HashSet<String>> {
+        self.ensure_enabled()?;
+        Ok(self.rpc_info(names).await?.into_keys().collect())
+    }
+
     pub async fn installed_listing(&self) -> Result<tcms_core::transactions::PackageListing> {
         use tcms_core::{transactions::PackageListing, ForeignStatus};
         self.ensure_enabled()?;

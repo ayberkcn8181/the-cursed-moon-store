@@ -29,6 +29,31 @@ async fn distinguishes_aur_manual_and_unverified_without_losing_inventory() {
     std::fs::set_permissions(command, std::fs::Permissions::from_mode(0o755)).unwrap();
     let old = std::env::var("PATH").unwrap();
     std::env::set_var("PATH", format!("{}:{old}", root.display()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/rpc", listener.local_addr().unwrap());
+    let backend = AurBackend::new(true, url, "", "");
+    let local = tokio::time::timeout(std::time::Duration::from_secs(3), backend.local_foreign())
+        .await
+        .expect("local inventory must not wait for AUR")
+        .unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(local.len(), 2);
+    assert!(local
+        .iter()
+        .all(|p| p.foreign_status == Some(ForeignStatus::Unverified)));
+    let (url, job) = server(r#"{"results":[{"Name":"example-aur","Version":"2"}]}"#);
+    let names = local.iter().map(|p| p.id.id.clone()).collect::<Vec<_>>();
+    let classified = AurBackend::new(true, url, "", "")
+        .classify_names(&names)
+        .await
+        .unwrap();
+    assert_eq!(classified.len(), 1);
+    assert!(classified.contains("example-aur"));
+    job.join().unwrap();
     let (url, job) = server(r#"{"results":[{"Name":"example-aur","Version":"2"}]}"#);
     let known = AurBackend::new(true, url, "", "")
         .installed_listing()

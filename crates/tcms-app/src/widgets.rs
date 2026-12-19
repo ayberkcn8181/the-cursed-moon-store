@@ -226,7 +226,7 @@ pub fn installed_package_list(
     bridge: &UiBridge,
     state: Rc<std::cell::RefCell<tcms_core::inventory::Filter>>,
     largest: Rc<std::cell::Cell<bool>>,
-) -> GtkBox {
+) -> (GtkBox, gio::ListStore) {
     let content = GtkBox::new(Orientation::Vertical, 8);
     let search = gtk4::SearchEntry::builder()
         .placeholder_text(t("installed.search"))
@@ -234,9 +234,12 @@ pub fn installed_package_list(
         .build();
     content.append(&search);
     let model = gio::ListStore::new::<glib::BoxedAnyObject>();
-    for package in packages {
-        model.append(&glib::BoxedAnyObject::new(package.clone()));
-    }
+    let items: Vec<_> = packages
+        .iter()
+        .cloned()
+        .map(glib::BoxedAnyObject::new)
+        .collect();
+    model.splice(0, 0, &items);
     search.set_text(&state.borrow().query);
     let filter_state = state.clone();
     let filter = gtk4::CustomFilter::new(move |object| {
@@ -246,7 +249,7 @@ pub fn installed_package_list(
             .borrow::<Package>();
         filter_state.borrow().matches(&p)
     });
-    let filtered = gtk4::FilterListModel::new(Some(model), Some(filter.clone()));
+    let filtered = gtk4::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
     let search_state = state.clone();
     let search_filter = filter.clone();
     search.connect_search_changed(move |s| {
@@ -414,7 +417,7 @@ pub fn installed_package_list(
             .build(),
     );
     content.set_vexpand(true);
-    content
+    (content, model)
 }
 
 /// Actions for Explore / Installed / Updates lists.
@@ -687,7 +690,7 @@ mod tests {
                 package
             })
             .collect();
-        let content =
+        let (content, base_model) =
             installed_package_list(&packages, &bridge, Default::default(), Default::default());
         let search = content
             .first_child()
@@ -741,6 +744,15 @@ mod tests {
             .downcast::<glib::BoxedAnyObject>()
             .unwrap();
         assert_eq!(first.borrow::<Package>().id.id, "package-01999");
+        controls[1].set_selected(2);
+        assert_eq!(list.model().unwrap().n_items(), 0);
+        crate::pages::installed::apply_classification(
+            &base_model,
+            vec![(1999, packages[1999].clone()), (4, packages[4].clone())],
+            &["package-01999".to_string()].into_iter().collect(),
+        );
+        assert_eq!(list.model().unwrap().n_items(), 1);
+        controls[1].set_selected(0);
         controls[0].set_selected(0);
         controls[2].set_selected(0);
         assert_eq!(list.model().unwrap().n_items(), 2000);

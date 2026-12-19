@@ -1,4 +1,5 @@
 mod diagnostics;
+mod host_launch;
 mod icon_loader;
 mod management;
 mod pages;

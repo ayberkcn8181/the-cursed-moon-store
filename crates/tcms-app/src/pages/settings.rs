@@ -251,18 +251,31 @@ fn sources_page(store: &StoreService, config: &AppConfig) -> ScrolledWindow {
     let pacman = switch_row(
         &t("settings.source_pacman"),
         &t("settings.source_pacman_desc"),
-        config.enable_pacman,
+        store.host.pacman && config.enable_pacman,
     );
     let flatpak = switch_row(
         &t("settings.source_flatpak"),
         &t("settings.source_flatpak_desc"),
-        config.enable_flatpak,
+        store.host.flatpak && config.enable_flatpak,
     );
     let aur = switch_row(
         &t("settings.source_aur"),
         &t("settings.source_aur_desc"),
-        config.enable_aur,
+        store.host.pacman && config.enable_aur,
     );
+    for (row, available, tool) in [
+        (&pacman.0, store.host.pacman, "pacman"),
+        (&aur.0, store.host.pacman, "pacman"),
+        (&flatpak.0, store.host.flatpak, "flatpak"),
+    ] {
+        if !available {
+            row.set_sensitive(false);
+            row.set_subtitle(&tcms_core::t_args(
+                "settings.source_unavailable",
+                &[("tool", tool)],
+            ));
+        }
+    }
     group.add(&pacman.0);
     group.add(&flatpak.0);
     group.add(&aur.0);

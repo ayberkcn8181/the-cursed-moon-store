@@ -178,6 +178,11 @@ pub async fn collect(version: &str, config: &crate::AppConfig) -> String {
         ),
         ("Polkit launcher", "pkexec", vec!["--version".into()], false),
     ] {
+        if (program == "pacman" && !config.enable_pacman && !config.enable_aur)
+            || (program == "flatpak" && !config.enable_flatpak)
+        {
+            continue;
+        }
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             crate::run(program, &args),
